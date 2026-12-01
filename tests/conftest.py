@@ -7,7 +7,8 @@ import pytest
 # quota: every process the suite starts, a real owner in a subprocess included,
 # asks a port nothing listens on and is refused (fail closed). In-process tests
 # get the allowing stand-in below.
-os.environ["LINKEDIN_GATE_URL"] = "http://127.0.0.1:9/dashboard/linkedin/"
+NO_GATE = "http://127.0.0.1:9/dashboard/linkedin/"
+os.environ["LINKEDIN_GATE_URL"] = NO_GATE
 
 pytest_plugins = ("scraping.support.navigation",)
 
@@ -24,6 +25,24 @@ def open_gate(request, monkeypatch):
         return {"load": {"allow": True}, "cached": {"body": None}}.get(op, {"ok": True})
 
     monkeypatch.setattr(gate, "_ask", answer)
+
+
+@pytest.fixture(autouse=True)
+def instant_pacer(request, monkeypatch):
+    """No test waits a pace out: the pacer's sleep and jitter are nothing, unless
+    a test asks for them with ``@pytest.mark.real_pacer`` (tests/test_pacer.py).
+    Holds and cooldowns are real, under the test's own profile root."""
+    from linkedin_mcp_server.core import pacer
+
+    monkeypatch.setattr(pacer, "_unwritten_hold", None)
+    if request.node.get_closest_marker("real_pacer"):
+        return
+
+    async def no_wait(seconds):
+        return None
+
+    monkeypatch.setattr(pacer, "sleep", no_wait)
+    monkeypatch.setattr(pacer, "jitter", lambda low, high: 0.0)
 
 
 @pytest.fixture(autouse=True)
@@ -122,6 +141,9 @@ def ignore_the_developers_environment(monkeypatch):
     ours = [key for key in os.environ if key.startswith("LINKEDIN")]
     for key in (*from_the_table, *ours):
         monkeypatch.delenv(key, raising=False)
+    # Cleared with the rest above, and unset means the real gate: a server a test
+    # spawns would then ask it. Every test keeps the closed port.
+    monkeypatch.setenv("LINKEDIN_GATE_URL", NO_GATE)
 
 
 @pytest.fixture(autouse=True)

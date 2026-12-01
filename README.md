@@ -66,6 +66,13 @@ An MCP server that connects AI assistants like Claude to LinkedIn through your o
 | `search_posts` | Search posts/content globally by keyword (the "Posts" tab) with an optional recency filter (past-24h/past-week/past-month) |
 | `close_session` | Close browser session and clean up resources |
 
+## Pacing and the security-check hold
+
+- **Every action waits its turn** (`linkedin_mcp_server/core/pacer.py`): one at a time across processes, at least 20 s between page loads, 60 s between writes, 5 s before a click, 4 s before a scroll, plus a random delay. Page loads, and clicks that load a page, also ask the gate (`core/gate.py`).
+- **A security check holds the account.** A checkpoint, challenge, captcha, authwall or restriction page writes `linkedin-hold` beside the profile. Every action refuses until you resolve the check in your own browser and delete that file. A `--login` that goes through a check (two-factor included) leaves a hold too.
+- **HTTP 429 or 999 cools down for a day** (`linkedin-cooldown.json`, same folder).
+- **No headless surprise.** Where the server hides its page in a window (macOS) and gets none, it does not start.
+
 <br/>
 <br/>
 
@@ -132,7 +139,7 @@ AI agent? Get a quick confirmation from the user before enabling automatic updat
 **Timeouts:**
 
 - `--timeout MS` - Timeout for a single page operation (default: 5000)
-- `--tool-timeout SECONDS` - Timeout for a whole tool call (default: 180). Raise it for heavy scrapes, slow networks, or a cold-start browser.
+- `--tool-timeout SECONDS` - Timeout for a whole tool call (default: 600). Raise it for heavy scrapes, slow networks, or a cold-start browser.
 - `--login-timeout SECONDS` - How long the login browser waits for you to finish signing in (default: 1800; 0 = no limit). `--login-viewer` ends the session after 30 minutes either way.
 - `--login-inline-wait SECONDS` - How long a tool call waits for a login to finish before telling the model to retry (default: 25, max 45; 0 = return at once)
 
@@ -254,7 +261,7 @@ while a container is running.
 <summary>Timeout issues</summary>
 
 - *Page operations failing* (elements not found, navigation hangs): increase the browser page-op timeout: `--timeout 10000` or `TIMEOUT=10000` (milliseconds, default 5000).
-- *Entire tool calls timing out* (e.g. multi-section profiles, cold-start Chromium, slow containers): increase the per-tool execution timeout: `--tool-timeout 300` or `TOOL_TIMEOUT=300` (seconds, default 180).
+- *Entire tool calls timing out* (e.g. multi-section profiles, cold-start Chromium, slow containers): increase the per-tool execution timeout: `--tool-timeout 900` or `TOOL_TIMEOUT=900` (seconds, default 600).
 - *First tool call with no session*: if a locally logged-in browser has a live LinkedIn session, the server auto-imports it (see `AUTO_IMPORT_FROM_BROWSER` / `--auto-import`) instead of forcing a manual login. On macOS the keychain may prompt once for Safe Storage access. If no importable browser session exists, it falls back to opening a login window and waits up to `LOGIN_INLINE_WAIT` seconds (default 25, max 45; `--login-inline-wait`) so a quick sign-in resolves in one call. If the wait elapses, the tool returns a pending signal and the model retries in about 30 seconds. Neither the auto-import nor the inline wait applies under Docker or when the server is bound to a non-loopback HTTP host. Create the session on the host with `--login`, or use the explicit Docker `--login --login-viewer` command. To never open a login window, for a server started where nobody watches the screen, set `LOGIN_COMMAND` to the command that signs in (for example `uvx mcp-server-linkedin --login`): the server then stays headless, skips the auto-import, and every tool fails at once with an error naming that command.
 - Users on slow connections may need higher values for either.
 
@@ -323,7 +330,7 @@ On startup, the MCP Bundle starts preparing the shared Patchright Chromium brows
 <summary>Timeout issues</summary>
 
 - *Page operations failing* (elements not found, navigation hangs): increase the browser page-op timeout: `--timeout 10000` or `TIMEOUT=10000` (milliseconds, default 5000).
-- *Entire tool calls timing out* (e.g. multi-section profiles, cold-start Chromium, slow containers): increase the per-tool execution timeout: `--tool-timeout 300` or `TOOL_TIMEOUT=300` (seconds, default 180).
+- *Entire tool calls timing out* (e.g. multi-section profiles, cold-start Chromium, slow containers): increase the per-tool execution timeout: `--tool-timeout 900` or `TOOL_TIMEOUT=900` (seconds, default 600).
 - *First tool call with no session*: if a locally logged-in browser has a live LinkedIn session, the server auto-imports it (see `AUTO_IMPORT_FROM_BROWSER` / `--auto-import`) instead of forcing a manual login. On macOS the keychain may prompt once for Safe Storage access. If no importable browser session exists, it falls back to opening a login window and waits up to `LOGIN_INLINE_WAIT` seconds (default 25, max 45; `--login-inline-wait`) so a quick sign-in resolves in one call. If the wait elapses, the tool returns a pending signal and the model retries in about 30 seconds. Neither the auto-import nor the inline wait applies under Docker or when the server is bound to a non-loopback HTTP host. Create the session on the host with `--login`, or use the explicit Docker `--login --login-viewer` command. To never open a login window, for a server started where nobody watches the screen, set `LOGIN_COMMAND` to the command that signs in (for example `uvx mcp-server-linkedin --login`): the server then stays headless, skips the auto-import, and every tool fails at once with an error naming that command.
 - Users on slow connections may need higher values for either.
 
@@ -475,7 +482,7 @@ username.
 **Timeouts:**
 
 - `--timeout MS` - Timeout for a single page operation (default: 5000)
-- `--tool-timeout SECONDS` - Timeout for a whole tool call (default: 180). Raise it for heavy scrapes, slow networks, or a cold-start browser.
+- `--tool-timeout SECONDS` - Timeout for a whole tool call (default: 600). Raise it for heavy scrapes, slow networks, or a cold-start browser.
 - `--login-timeout SECONDS` - How long the login browser waits for you to finish signing in (default: 1800; 0 = no limit). `--login-viewer` ends the session after 30 minutes either way.
 - `--login-inline-wait SECONDS` - How long a tool call waits for a login to finish before telling the model to retry (default: 25, max 45; 0 = return at once)
 
@@ -597,7 +604,7 @@ belongs behind something that provides it.
 <summary>Timeout issues</summary>
 
 - *Page operations failing* (elements not found, navigation hangs): increase the browser page-op timeout: `--timeout 10000` or `TIMEOUT=10000` (milliseconds, default 5000).
-- *Entire tool calls timing out* (e.g. multi-section profiles, cold-start Chromium, slow containers): increase the per-tool execution timeout: `--tool-timeout 300` or `TOOL_TIMEOUT=300` (seconds, default 180).
+- *Entire tool calls timing out* (e.g. multi-section profiles, cold-start Chromium, slow containers): increase the per-tool execution timeout: `--tool-timeout 900` or `TOOL_TIMEOUT=900` (seconds, default 600).
 - *First tool call with no session*: if a locally logged-in browser has a live LinkedIn session, the server auto-imports it (see `AUTO_IMPORT_FROM_BROWSER` / `--auto-import`) instead of forcing a manual login. On macOS the keychain may prompt once for Safe Storage access. If no importable browser session exists, it falls back to opening a login window and waits up to `LOGIN_INLINE_WAIT` seconds (default 25, max 45; `--login-inline-wait`) so a quick sign-in resolves in one call. If the wait elapses, the tool returns a pending signal and the model retries in about 30 seconds. Neither the auto-import nor the inline wait applies under Docker or when the server is bound to a non-loopback HTTP host. Create the session on the host with `--login`, or use the explicit Docker `--login --login-viewer` command. To never open a login window, for a server started where nobody watches the screen, set `LOGIN_COMMAND` to the command that signs in (for example `uvx mcp-server-linkedin --login`): the server then stays headless, skips the auto-import, and every tool fails at once with an error naming that command.
 - Users on slow connections may need higher values for either.
 
@@ -741,7 +748,7 @@ uv run -m linkedin_mcp_server
 **Timeouts:**
 
 - `--timeout MS` - Timeout for a single page operation (default: 5000)
-- `--tool-timeout SECONDS` - Timeout for a whole tool call (default: 180). Raise it for heavy scrapes, slow networks, or a cold-start browser.
+- `--tool-timeout SECONDS` - Timeout for a whole tool call (default: 600). Raise it for heavy scrapes, slow networks, or a cold-start browser.
 - `--login-timeout SECONDS` - How long the login browser waits for you to finish signing in (default: 1800; 0 = no limit). `--login-viewer` ends the session after 30 minutes either way.
 - `--login-inline-wait SECONDS` - How long a tool call waits for a login to finish before telling the model to retry (default: 25, max 45; 0 = return at once)
 
@@ -840,7 +847,7 @@ uv run -m linkedin_mcp_server --transport streamable-http --host 127.0.0.1 --por
 <summary>Timeout issues</summary>
 
 - *Page operations failing* (elements not found, navigation hangs): increase the browser page-op timeout: `--timeout 10000` or `TIMEOUT=10000` (milliseconds, default 5000).
-- *Entire tool calls timing out* (e.g. multi-section profiles, cold-start Chromium, slow containers): increase the per-tool execution timeout: `--tool-timeout 300` or `TOOL_TIMEOUT=300` (seconds, default 180).
+- *Entire tool calls timing out* (e.g. multi-section profiles, cold-start Chromium, slow containers): increase the per-tool execution timeout: `--tool-timeout 900` or `TOOL_TIMEOUT=900` (seconds, default 600).
 - *First tool call with no session*: if a locally logged-in browser has a live LinkedIn session, the server auto-imports it (see `AUTO_IMPORT_FROM_BROWSER` / `--auto-import`) instead of forcing a manual login. On macOS the keychain may prompt once for Safe Storage access. If no importable browser session exists, it falls back to opening a login window and waits up to `LOGIN_INLINE_WAIT` seconds (default 25, max 45; `--login-inline-wait`) so a quick sign-in resolves in one call. If the wait elapses, the tool returns a pending signal and the model retries in about 30 seconds. Neither the auto-import nor the inline wait applies under Docker or when the server is bound to a non-loopback HTTP host. Create the session on the host with `--login`, or use the explicit Docker `--login --login-viewer` command. To never open a login window, for a server started where nobody watches the screen, set `LOGIN_COMMAND` to the command that signs in (for example `uvx mcp-server-linkedin --login`): the server then stays headless, skips the auto-import, and every tool fails at once with an error naming that command.
 - Users on slow connections may need higher values for either.
 

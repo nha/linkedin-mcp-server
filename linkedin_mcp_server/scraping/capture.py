@@ -10,8 +10,11 @@ import logging
 
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from linkedin_mcp_server.core import gate
-from linkedin_mcp_server.core.exceptions import LinkedInScraperException
+from linkedin_mcp_server.core import gate, pacer
+from linkedin_mcp_server.core.exceptions import (
+    GateRefusedError,
+    LinkedInScraperException,
+)
 from linkedin_mcp_server.error_diagnostics import build_issue_diagnostics
 from linkedin_mcp_server.scraping.content import PageContentReader
 from linkedin_mcp_server.scraping.contracts import (
@@ -245,9 +248,17 @@ class SectionCapture:
                     target = button.first
                     if not await target.is_visible():
                         break
-                    await target.scroll_into_view_if_needed(timeout=2000)
-                    await target.click(timeout=2000)
+                    await pacer.scroll_into_view(target, timeout=2000)
+                    # Each one loads more of the section, so the gate counts it.
+                    await pacer.click(
+                        target,
+                        kind="load",
+                        permit=gate.counted(self._session.page.url, "show_more"),
+                        timeout=2000,
+                    )
                     await self._session.delay(1.0)
+                except GateRefusedError:
+                    raise
                 except PlaywrightTimeoutError:
                     logger.debug("Show more click timed out after %d clicks", i)
                     break

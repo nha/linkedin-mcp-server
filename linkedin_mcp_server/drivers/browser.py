@@ -29,7 +29,7 @@ from linkedin_mcp_server.core import (
     raise_if_proxy_error,
     resolve_remember_me_prompt,
 )
-from linkedin_mcp_server.core import gate
+from linkedin_mcp_server.core import gate, pacer
 
 
 from linkedin_mcp_server.browser_launch import build_launch_options, describe_launch
@@ -643,6 +643,9 @@ async def _create_browser() -> BrowserManager:
     """Create and initialize the singleton (caller holds _browser_create_lock)."""
     global _browser, _browser_cookie_export_path, _browser_lease
 
+    # No browser starts on a held account.
+    pacer.refuse_if_held()
+
     lease = get_profile_lease()
 
     # A previous close could not confirm Chromium had exited, so it may still be
@@ -1090,6 +1093,10 @@ async def release_profile_if_idle_or_requested() -> bool:
     # state. Bound to a local because the close below can clear the global, and
     # the lines under it must keep describing the lease this decision was about.
     lease = _browser_lease
+    # A page left open on a held account keeps making its own requests.
+    if pacer.refusal() is not None:
+        logger.warning("Closing the browser: the account is held or cooling down")
+        return await _close_unless_a_call_arrived()
     # None means no tool call has ever run, which is idle in the strongest sense.
     idle_for = time.monotonic() - _last_activity if _last_activity is not None else None
 

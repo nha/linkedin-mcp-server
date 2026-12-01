@@ -11,7 +11,8 @@ from patchright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 
-from .exceptions import AuthenticationError
+from . import gate, pacer
+from .exceptions import AuthenticationError, GateRefusedError
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,11 @@ async def is_logged_in(page: Page) -> bool:
     1. Fail-fast on auth blocker URLs
     2. Check for navigation elements (primary)
     3. URL-based fallback for authenticated-only pages
+
+    Raises:
+        HeldError: On a security check, which no login may answer.
     """
+    await gate.refuse_a_check(page.url)
     try:
         current_url = page.url
 
@@ -112,7 +117,14 @@ async def _detect_auth_barrier(
     *,
     include_body_text: bool,
 ) -> str | None:
-    """Detect LinkedIn auth/account-picker barriers on the current page."""
+    """Detect LinkedIn auth/account-picker barriers on the current page.
+
+    Raises:
+        HeldError: On a security check. It is not a barrier: a barrier leads to
+            another login, and a check ends everything.
+    """
+    # Outside the try, which answers every failure with "no barrier".
+    await gate.refuse_a_check(page.url)
     try:
         current_url = page.url
         if _is_auth_blocker_url(current_url):
@@ -182,7 +194,7 @@ async def resolve_remember_me_prompt(page: Page, *, timeout: int | None = None) 
     """Click through LinkedIn's saved-account chooser when it appears.
 
     ``timeout`` bounds the whole attempt in milliseconds. ``None`` retains the
-    normal per-operation limits.
+    normal per-operation limits. The click loads a page, so the gate counts it.
     """
     deadline = None
     loop = None
@@ -230,7 +242,7 @@ async def resolve_remember_me_prompt(page: Page, *, timeout: int | None = None) 
             operation_timeout = _operation_timeout(3000)
             if operation_timeout is None:
                 return False
-            await target.scroll_into_view_if_needed(timeout=operation_timeout)
+            await pacer.scroll_into_view(target, timeout=operation_timeout)
         except PlaywrightTimeoutError:
             logger.debug("Remember-me button did not scroll into view in time")
 
@@ -238,14 +250,25 @@ async def resolve_remember_me_prompt(page: Page, *, timeout: int | None = None) 
             operation_timeout = _operation_timeout(5000)
             if operation_timeout is None:
                 return False
-            await target.click(timeout=operation_timeout)
+            await pacer.click(
+                target,
+                kind="load",
+                permit=gate.counted(page.url, "remember_me"),
+                timeout=operation_timeout,
+            )
             logger.debug("Remember-me button click succeeded")
         except PlaywrightTimeoutError:
             logger.debug("Retrying remember-me prompt click with force=True")
             operation_timeout = _operation_timeout(5000)
             if operation_timeout is None:
                 return False
-            await target.click(timeout=operation_timeout, force=True)
+            await pacer.click(
+                target,
+                kind="load",
+                permit=gate.counted(page.url, "remember_me"),
+                timeout=operation_timeout,
+                force=True,
+            )
             logger.debug("Remember-me button force-click succeeded")
         try:
             operation_timeout = _operation_timeout(10000)
@@ -264,6 +287,8 @@ async def resolve_remember_me_prompt(page: Page, *, timeout: int | None = None) 
             if remaining > 0:
                 await asyncio.sleep(min(1, remaining))
         return True
+    except GateRefusedError:
+        raise
     except PlaywrightTimeoutError:
         logger.debug("Remember-me prompt was present but not clickable in time")
         return False
@@ -300,8 +325,12 @@ async def wait_for_manual_login(page: Page, timeout: int = 300000) -> None:
         page: Patchright page object
         timeout: Timeout in milliseconds. ``0`` waits with no time limit.
 
+    A security check in any tab writes the hold (``pacer.watch``), and the wait
+    goes on for the owner to answer it, with nothing clicked for them.
+
     Raises:
         AuthenticationError: If the timeout elapses before login completes.
+        HeldError: If any tab lands on LinkedIn's account-restriction route.
     """
     minutes = timeout / 60000
     if timeout:
@@ -370,6 +399,12 @@ async def wait_for_manual_login(page: Page, timeout: int = 300000) -> None:
                 "Manual login cancelled because the browser was closed."
             ) from exc
 
+        # Every tab, because sign-in may happen in any of them, and ahead of
+        # the cookie, so a restriction wins even if LinkedIn did set one.
+        for tab in page.context.pages:
+            if pacer.is_restriction(tab.url):
+                await gate.refuse_a_check(tab.url)
+
         if has_auth_cookie:
             _check_wait_budget(log_status=False)
             logger.info("Manual login completed successfully")
@@ -383,14 +418,17 @@ async def wait_for_manual_login(page: Page, timeout: int = 300000) -> None:
             )
 
         resolved_prompt = False
-        if not page.is_closed():
+        if not page.is_closed() and pacer.refusal() is None:
             remaining = _remaining_wait_seconds()
-            if remaining is None:
-                resolved_prompt = await resolve_remember_me_prompt(page)
-            else:
-                resolved_prompt = await resolve_remember_me_prompt(
-                    page, timeout=max(1, int(remaining * 1000))
-                )
+            try:
+                if remaining is None:
+                    resolved_prompt = await resolve_remember_me_prompt(page)
+                else:
+                    resolved_prompt = await resolve_remember_me_prompt(
+                        page, timeout=max(1, int(remaining * 1000))
+                    )
+            except GateRefusedError as exc:
+                logger.warning("Not clicking the saved account for you: %s", exc)
 
         if resolved_prompt:
             logger.info("Resolved saved-account chooser during manual login flow")

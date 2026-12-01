@@ -6,7 +6,8 @@ import time
 
 from patchright.async_api import Page, TimeoutError as PlaywrightTimeoutError
 
-from .exceptions import RateLimitError
+from . import gate, pacer
+from .exceptions import GateRefusedError, RateLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -108,11 +109,106 @@ _RAIL_PICK_JS = r"""
 """
 
 
+#: One scroll of the job rail, then a wait of at most ``budgetMs`` for it to grow.
+_SCROLL_JOB_RAIL_JS = (
+    r"""async (opts) => {
+            const {selector, budgetMs, pollMs, deadlineMs} = opts;
+"""
+    + _RAIL_PICK_JS
+    + r"""
+
+            const scrollGroup = () => {
+                // Recollected per scroll: a re-render replaces the nodes, and
+                // a batch can add a candidate that was not scrollable before.
+                const tied = railGroup();
+                let picked = null;
+                for (const node of tied) {
+                    if (!picked || node.contains(picked)) picked = node;
+                }
+                if (!picked) return;
+                // Only the tied candidates nested with the pick. Two tied
+                // siblings are the live shape, rail and detail pane, and
+                // scrolling the pane loads its similar-jobs module into the
+                // document, where the caller reads those ids as search
+                // results. Measured on a 6-to-6 tie: the pane reached 31 ids
+                // and the search returned 37, of which 31 were not results,
+                // while the rail stayed at 6 because growth was then read
+                // off the pane instead.
+                for (const node of tied) {
+                    if (node === picked
+                        || node.contains(picked) || picked.contains(node)) {
+                        node.scrollTop = node.scrollHeight;
+                    }
+                }
+            };
+
+            if (!document.querySelectorAll(selector).length) {
+                return {status: 'gone'};
+            }
+            let rail = pickRail();
+            if (!rail) return {status: 'no-container'};
+
+            const hardDeadline = Date.now() + deadlineMs;
+            const grewSince = async (cardCount, height) => {
+                if (!document.contains(rail)) {
+                    // A re-render detaches the rail mid-wait; polling the old
+                    // node would measure a corpse until the deadline.
+                    const again = pickRail();
+                    if (!again) return false;
+                    rail = again;
+                    // Adopting it is not growth by itself. A framework that
+                    // re-renders the same cards would otherwise spend one of
+                    // `maxScrolls` per render and end the page while the
+                    // batch it was waiting for is still in flight.
+                    return idsIn(rail) > cardCount
+                        || rail.scrollHeight > height;
+                }
+                const held = idsIn(rail);
+                const better = pickRail();
+                if (better && better !== rail && idsIn(better) > held) {
+                    // The first pick can be the detail pane, when the rail had
+                    // not rendered yet. Move once something larger exists.
+                    rail = better;
+                    return true;
+                }
+                // Growth is a larger id count or a taller rail. A
+                // virtualized rail that swapped its ids while holding both
+                // steady would read as exhausted here; LinkedIn has not been
+                // observed doing that, and no sample pins it either way.
+                return held > cardCount || rail.scrollHeight > height;
+            };
+            const waitForGrowth = async (cardCount, height, budgetMs) => {
+                const until = Math.min(Date.now() + budgetMs, hardDeadline);
+                while (Date.now() < until) {
+                    await new Promise(r => setTimeout(r, pollMs));
+                    if (await grewSince(cardCount, height)) return true;
+                }
+                return false;
+            };
+
+            const beforeCards = idsIn(rail);
+            const beforeHeight = rail.scrollHeight;
+            const started = Date.now();
+            scrollGroup();
+            const grew = await waitForGrowth(
+                beforeCards, beforeHeight, budgetMs
+            );
+            return {
+                status: 'ok',
+                grew,
+                before: beforeCards,
+                cards: idsIn(rail),
+                tookMs: Date.now() - started,
+            };
+        }"""
+)
+
+
 async def detect_rate_limit(page: Page) -> None:
     """Detect if LinkedIn has rate-limited or security-challenged the session.
 
     Checks (in order):
-    1. URL contains /checkpoint or /authwall (security challenge)
+    1. URL is a security check (``pacer.is_security_check``): hold and refuse
     2. Body text contains rate-limit phrases on error-shaped pages (throttling)
 
     The body-text heuristic only runs on pages without a ``<main>`` element
@@ -121,16 +217,10 @@ async def detect_rate_limit(page: Page) -> None:
     that happens to contain phrases like "slow down" or "try again later".
 
     Raises:
-        RateLimitError: If any rate-limiting or security challenge is detected
+        HeldError: On a security check
+        RateLimitError: If a rate-limit page is detected
     """
-    # Check URL for security challenges
-    current_url = page.url
-    if "linkedin.com/checkpoint" in current_url or "authwall" in current_url:
-        raise RateLimitError(
-            "LinkedIn security checkpoint detected. "
-            "You may need to verify your identity or wait before continuing.",
-            suggested_wait_time=30,
-        )
+    await gate.refuse_a_check(page.url)
 
     # Check for rate limit messages — only on error-shaped pages.
     # Real rate-limit pages have no <main> element and short body text.
@@ -175,7 +265,9 @@ async def scroll_to_bottom(
     """
     for i in range(max_scrolls):
         previous_height = await page.evaluate("document.body.scrollHeight")
-        await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        await pacer.evaluate(
+            page, "window.scrollTo(0, document.body.scrollHeight)", kind="scroll"
+        )
         await asyncio.sleep(pause_time)
 
         new_height = await page.evaluate("document.body.scrollHeight")
@@ -277,163 +369,75 @@ async def scroll_job_sidebar(
         logger.debug("Deadline spent waiting for the first job card, skipping scroll")
         return False
 
-    try:
-        result = await page.evaluate(
-            r"""async (opts) => {
-            const {selector, settleMs, pollMs, minBudgetMs,
-                   maxScrolls, deadlineMs} = opts;
-"""
-            + _RAIL_PICK_JS
-            + r"""
+    # One scroll per script and one script per turn of the pacer, so every
+    # scroll is spaced and read against the hold. The deadline counts the time
+    # the scripts ran, not the pacer's waits between them.
+    budget = settle_timeout
+    spent = 0.0
+    scrolls = 0
+    confirming = False
+    started_with: int | None = None
+    cards = 0
+    ending = ""
+    while True:
+        if scrolls >= max_scrolls:
+            ending = " (scroll cap reached)"
+            break
+        if spent >= remaining:
+            ending = " (deadline)"
+            break
+        try:
+            result = await pacer.evaluate(
+                page,
+                _SCROLL_JOB_RAIL_JS,
+                {
+                    "selector": _JOB_CARD_SELECTOR,
+                    # One confirmation round at the full budget: a batch slower
+                    # than the shrunken budget is not an empty rail.
+                    "budgetMs": (settle_timeout if confirming else budget) * 1000,
+                    "pollMs": poll_interval * 1000,
+                    "deadlineMs": (remaining - spent) * 1000,
+                },
+                kind="scroll",
+            )
+        except GateRefusedError:
+            raise
+        except Exception as exc:
+            # Scrolling is best effort: a navigation or a destroyed context during
+            # the evaluate must not discard the page the caller is about to read.
+            logger.warning("Job sidebar scroll failed, page may be short: %s", exc)
+            return True
 
-            const scrollGroup = () => {
-                // Recollected per scroll: a re-render replaces the nodes, and
-                // a batch can add a candidate that was not scrollable before.
-                const tied = railGroup();
-                let picked = null;
-                for (const node of tied) {
-                    if (!picked || node.contains(picked)) picked = node;
-                }
-                if (!picked) return;
-                // Only the tied candidates nested with the pick. Two tied
-                // siblings are the live shape, rail and detail pane, and
-                // scrolling the pane loads its similar-jobs module into the
-                // document, where the caller reads those ids as search
-                // results. Measured on a 6-to-6 tie: the pane reached 31 ids
-                // and the search returned 37, of which 31 were not results,
-                // while the rail stayed at 6 because growth was then read
-                // off the pane instead.
-                for (const node of tied) {
-                    if (node === picked
-                        || node.contains(picked) || picked.contains(node)) {
-                        node.scrollTop = node.scrollHeight;
-                    }
-                }
-            };
+        status = result.get("status")
+        if status == "gone":
+            logger.debug("Job card link disappeared before evaluate, skipping scroll")
+            return False
+        if status == "no-container":
+            logger.debug("No scrollable container found for job sidebar")
+            return False
+        took = result["tookMs"] / 1000
+        spent += took
+        cards = result["cards"]
+        if started_with is None:
+            started_with = result["before"]
+        if result["grew"]:
+            budget = min(settle_timeout, max(min_budget, took * 3))
+            scrolls += 1
+            confirming = False
+        elif not confirming:
+            confirming = True
+        else:
+            if spent >= remaining:
+                ending = " (deadline)"
+            break
 
-            if (!document.querySelectorAll(selector).length) {
-                return {status: 'gone'};
-            }
-            let rail = pickRail();
-            if (!rail) return {status: 'no-container'};
-
-            const hardDeadline = Date.now() + deadlineMs;
-            const grewSince = async (cardCount, height) => {
-                if (!document.contains(rail)) {
-                    // A re-render detaches the rail mid-wait; polling the old
-                    // node would measure a corpse until the deadline.
-                    const again = pickRail();
-                    if (!again) return false;
-                    rail = again;
-                    // Adopting it is not growth by itself. A framework that
-                    // re-renders the same cards would otherwise spend one of
-                    // `maxScrolls` per render and end the page while the
-                    // batch it was waiting for is still in flight.
-                    return idsIn(rail) > cardCount
-                        || rail.scrollHeight > height;
-                }
-                const held = idsIn(rail);
-                const better = pickRail();
-                if (better && better !== rail && idsIn(better) > held) {
-                    // The first pick can be the detail pane, when the rail had
-                    // not rendered yet. Move once something larger exists.
-                    rail = better;
-                    return true;
-                }
-                // Growth is a larger id count or a taller rail. A
-                // virtualized rail that swapped its ids while holding both
-                // steady would read as exhausted here; LinkedIn has not been
-                // observed doing that, and no sample pins it either way.
-                return held > cardCount || rail.scrollHeight > height;
-            };
-            const waitForGrowth = async (cardCount, height, budgetMs) => {
-                const until = Math.min(Date.now() + budgetMs, hardDeadline);
-                while (Date.now() < until) {
-                    await new Promise(r => setTimeout(r, pollMs));
-                    if (await grewSince(cardCount, height)) return true;
-                }
-                return false;
-            };
-
-            const startedWith = idsIn(rail);
-            let budgetMs = settleMs;
-            let scrolls = 0;
-            let timedOut = false;
-            let cappedOut = false;
-
-            for (;;) {
-                if (scrolls >= maxScrolls) { cappedOut = true; break; }
-                if (Date.now() >= hardDeadline) { timedOut = true; break; }
-
-                const beforeCards = idsIn(rail);
-                const beforeHeight = rail.scrollHeight;
-                const started = Date.now();
-
-                scrollGroup();
-                let grew = await waitForGrowth(
-                    beforeCards, beforeHeight, budgetMs
-                );
-                if (!grew) {
-                    // One confirmation round at the full budget: a batch
-                    // slower than the shrunken budget is not an empty rail.
-                    scrollGroup();
-                    grew = await waitForGrowth(
-                        beforeCards, beforeHeight, settleMs
-                    );
-                }
-                if (!grew) {
-                    timedOut = Date.now() >= hardDeadline;
-                    break;
-                }
-
-                const took = Date.now() - started;
-                budgetMs = Math.min(
-                    settleMs, Math.max(minBudgetMs, took * 3)
-                );
-                scrolls++;
-            }
-
-            return {
-                status: 'ok',
-                scrolls,
-                cards: idsIn(rail),
-                gained: idsIn(rail) - startedWith,
-                timedOut,
-                cappedOut,
-            };
-        }""",
-            {
-                "selector": _JOB_CARD_SELECTOR,
-                "settleMs": settle_timeout * 1000,
-                "pollMs": poll_interval * 1000,
-                "minBudgetMs": min_budget * 1000,
-                "maxScrolls": max_scrolls,
-                "deadlineMs": remaining * 1000,
-            },
-        )
-    except Exception as exc:
-        # Scrolling is best effort: a navigation or a destroyed context during
-        # the evaluate must not discard the page the caller is about to read.
-        logger.warning("Job sidebar scroll failed, page may be short: %s", exc)
-        return True
-
-    status = result.get("status")
-    if status == "gone":
-        logger.debug("Job card link disappeared before evaluate, skipping scroll")
-    elif status == "no-container":
-        logger.debug("No scrollable container found for job sidebar")
-    else:
-        logger.debug(
-            "Job sidebar holds %d cards, %+d from %d scrolls%s",
-            result["cards"],
-            result["gained"],
-            result["scrolls"],
-            " (deadline)"
-            if result["timedOut"]
-            else " (scroll cap reached)"
-            if result["cappedOut"]
-            else "",
-        )
+    logger.debug(
+        "Job sidebar holds %d cards, %+d from %d scrolls%s",
+        cards,
+        cards - (cards if started_with is None else started_with),
+        scrolls,
+        ending,
+    )
     return False
 
 
@@ -451,10 +455,12 @@ async def handle_modal_close(page: Page) -> bool:
         ).first
 
         if await close_button.is_visible(timeout=1000):
-            await close_button.click()
+            await pacer.click(close_button)
             await asyncio.sleep(0.5)
             logger.debug("Closed modal")
             return True
+    except GateRefusedError:
+        raise
     except PlaywrightTimeoutError:
         pass
     except Exception as e:

@@ -76,7 +76,7 @@ def register_person_tools(
         linkedin_username: str,
         ctx: Context,
         sections: str | None = None,
-        max_scrolls: Annotated[int, Field(ge=1, le=50)] | None = None,
+        max_scrolls: Annotated[int, Field(ge=1, le=10)] | None = None,
         extractor: Any | None = None,
     ) -> dict[str, Any]:
         """
@@ -94,10 +94,9 @@ def register_person_tools(
                 On detail sections (experience, certifications, skills, etc.) this
                 is the max number of "Show more" button clicks. On activity/posts
                 it is the max scroll-to-bottom iterations. Applies to all sections
-                in this call. Default (None) uses 5 for detail sections and 10 for
-                posts. Increase when a profile has many items in a section
-                (e.g., 30+ certifications, max_scrolls=20). To avoid slowing down
-                other sections, request heavy sections in a separate call.
+                in this call (1-10). Default (None) uses 5 for detail sections and
+                10 for posts. Every scroll and click is paced, so request few
+                sections per call, and a heavy section in a call of its own.
 
         Returns:
             Dict with url, sections (name -> raw text), and optional references.
@@ -400,7 +399,7 @@ def register_person_tools(
     async def get_my_profile(
         ctx: Context,
         sections: str | None = None,
-        max_scrolls: Annotated[int, Field(ge=1, le=50)] | None = None,
+        max_scrolls: Annotated[int, Field(ge=1, le=10)] | None = None,
         extractor: Any | None = None,
     ) -> dict[str, Any]:
         """

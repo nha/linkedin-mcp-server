@@ -23,6 +23,7 @@ from typing import Any
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
 import linkedin_mcp_server.scraping.contracts as contracts
+from linkedin_mcp_server.core import gate, pacer
 from linkedin_mcp_server.scraping.navigation import PageNavigator
 from linkedin_mcp_server.scraping.session import ScrapingSession
 
@@ -154,7 +155,7 @@ class EasyApply:
                 "easy_apply_unavailable",
                 "The job page shows no Easy Apply button (applied already, closed, or an external apply).",
             )
-        await button.click()
+        await pacer.click(button)
         try:
             await page.wait_for_selector(_DIALOG, timeout=_OPEN_TIMEOUT_MS)
         except PlaywrightTimeoutError:
@@ -170,13 +171,13 @@ class EasyApply:
                     page.url, "dialog_closed", "The Easy Apply form closed."
                 )
             if cv_path and step["file"] and not uploaded:
-                await page.locator(FILE_INPUT).first.set_input_files(cv_path)
+                await pacer.set_input_files(page.locator(FILE_INPUT).first, cv_path)
                 uploaded = True
             if message and step["textareas"] and not typed:
                 area = page.locator(f"{_DIALOG} textarea")
                 for i in range(await area.count()):
                     if not (await area.nth(i).input_value()).strip():
-                        await area.nth(i).fill(message)
+                        await pacer.fill(area.nth(i), message)
                         typed = True
                         break
                 step = await page.evaluate(STEP_JS)
@@ -199,7 +200,7 @@ class EasyApply:
                         screenshot=await self._shot(screenshot_path),
                         **seen,
                     )
-                await page.locator(SUBMIT_BUTTON).first.click()
+                await pacer.click(page.locator(SUBMIT_BUTTON).first, kind="write")
                 try:
                     await page.wait_for_selector(
                         SUBMIT_BUTTON, state="detached", timeout=_SUBMIT_TIMEOUT_MS
@@ -239,7 +240,12 @@ class EasyApply:
                     screenshot=await self._shot(screenshot_path),
                     **seen,
                 )
-            await page.locator(forward).first.click()
+            # A step of the loop, counted by the gate like any load.
+            await pacer.click(
+                page.locator(forward).first,
+                kind="load",
+                permit=gate.counted(page.url, "easy_apply_step"),
+            )
             await self._session.delay(1)
             after = await page.evaluate(STEP_JS)
             if after.get("open") and after["invalid"]:

@@ -9,7 +9,7 @@ import asyncio
 import pytest
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from linkedin_mcp_server.core.exceptions import AuthenticationError
+from linkedin_mcp_server.core.exceptions import AuthenticationError, HeldError
 from linkedin_mcp_server.scraping import job_pages as job_pages_module
 from linkedin_mcp_server.scraping.content import PageContentReader
 from linkedin_mcp_server.scraping.contracts import ExtractedSection
@@ -200,7 +200,7 @@ class TestExtractSearchPage:
 
         check_auth.assert_awaited_once_with(requested)
 
-    async def test_a_checkpoint_while_scrolling_raises_an_auth_error(self, mock_page):
+    async def test_a_checkpoint_while_scrolling_holds_the_account(self, mock_page):
         """A checkpoint reached mid-scroll must not come back as job results.
 
         The scroll suppresses every error its evaluate raises, and a
@@ -247,7 +247,7 @@ class TestExtractSearchPage:
                 new_callable=AsyncMock,
                 side_effect=navigate_away,
             ),
-            pytest.raises(AuthenticationError, match="--login"),
+            pytest.raises(HeldError, match="security check"),
         ):
             await reader._extract_search_page(
                 "https://www.linkedin.com/jobs/search/?keywords=test",
@@ -675,7 +675,7 @@ class TestExtractSearchPage:
                 "linkedin_mcp_server.scraping.job_pages.scroll_job_sidebar",
                 side_effect=hop_twice,
             ),
-            pytest.raises(AuthenticationError, match="--login"),
+            pytest.raises(HeldError, match="security check"),
         ):
             await reader._extract_search_page(
                 "https://www.linkedin.com/jobs/search/?keywords=test",
@@ -717,7 +717,7 @@ class TestExtractSearchPage:
                 "linkedin_mcp_server.scraping.job_pages.scroll_job_sidebar",
                 side_effect=hop_slowly,
             ),
-            pytest.raises(AuthenticationError, match="--login"),
+            pytest.raises(HeldError, match="security check"),
         ):
             await reader._extract_search_page(
                 "https://www.linkedin.com/jobs/search/?keywords=test",
@@ -762,7 +762,7 @@ class TestExtractSearchPage:
                 "linkedin_mcp_server.scraping.job_pages.scroll_job_sidebar",
                 side_effect=hop_late,
             ),
-            pytest.raises(AuthenticationError, match="--login"),
+            pytest.raises(HeldError, match="security check"),
         ):
             await reader._extract_search_page(
                 "https://www.linkedin.com/jobs/search/?keywords=test",
@@ -970,7 +970,7 @@ class TestExtractSearchPage:
                 "linkedin_mcp_server.scraping.job_pages.scroll_job_sidebar",
                 side_effect=scroll_then_publish,
             ),
-            pytest.raises(AuthenticationError, match="--login"),
+            pytest.raises(HeldError, match="security check"),
         ):
             await reader._extract_search_page(
                 "https://www.linkedin.com/jobs/search/?keywords=python",

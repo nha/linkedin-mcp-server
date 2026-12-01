@@ -15,8 +15,9 @@ import anyio
 import anyio.lowlevel
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from linkedin_mcp_server.core import gate
+from linkedin_mcp_server.core import gate, pacer
 from linkedin_mcp_server.core.exceptions import (
+    GateRefusedError,
     LinkedInScraperException,
     RateLimitError,
 )
@@ -154,6 +155,8 @@ _PROFILE_MESSAGE_TARGET_READY_JS = (
 _PROFILE_MESSAGE_TARGET_TIMEOUT_MS = 10_000
 _MESSAGE_SUBMIT_READY_TIMEOUT_MS = 1_000
 _MESSAGE_CLEANUP_TIMEOUT_SECONDS = 1.0
+# Clearing the composer types, so it waits its turn in the pacer first.
+_MESSAGE_CLEAR_TIMEOUT_SECONDS = 15.0
 # Attachments. LinkedIn caps a message attachment at 20 MB; stay well under it, and keep the
 # extension list to what a recruiter thread actually carries.
 _ATTACHMENT_MAX_FILES = 5
@@ -1504,9 +1507,11 @@ class MessageSender:
         self, target: _ProfileMessageTarget
     ) -> bool:
         """Focus the same editor after local contradiction checks."""
-        focused = await self._page.evaluate(
+        focused = await pacer.evaluate(
+            self._page,
             _MESSAGE_COMPOSER_FOCUS_JS,
             self._message_target_argument(target),
+            kind="key",
         )
         return focused is True
 
@@ -1518,9 +1523,11 @@ class MessageSender:
         owner: Any,
     ) -> str:
         """Insert text synchronously into the pinned local editor."""
-        result = await owner.evaluate(
+        result = await pacer.evaluate(
+            owner,
             _MESSAGE_COMPOSER_WRITE_JS,
             {**self._message_target_argument(target), "message": message},
+            kind="key",
         )
         return result if result in {"written", "occupied", "unsupported"} else "invalid"
 
@@ -1615,7 +1622,9 @@ class MessageSender:
             summary = " | ".join(text or "(no attributes)" for _, text in described)
             return f"ambiguous: {summary}"
         try:
-            await candidates[0].set_input_files(paths)
+            await pacer.set_input_files(candidates[0], paths)
+        except GateRefusedError:
+            raise
         except Exception:
             logger.debug("Could not hand the files to the composer", exc_info=True)
             return "failed"
@@ -1647,20 +1656,25 @@ class MessageSender:
         owner: Any,
     ) -> str:
         """Click the one active submit button pinned with the local editor."""
-        result = await owner.evaluate(
+        result = await pacer.evaluate(
+            owner,
             _MESSAGE_COMPOSER_SUBMIT_JS,
             {**self._message_target_argument(target), "message": message},
+            kind="write",
         )
         return "clicked" if result == "clicked" else "invalid"
 
     @staticmethod
     async def _cleanup_owned_message(message: str, owner: Any) -> None:
         """Best-effort removal of text proven to belong to this tool call."""
-        with anyio.move_on_after(
-            _MESSAGE_CLEANUP_TIMEOUT_SECONDS, shield=True
-        ) as scope:
+        with anyio.move_on_after(_MESSAGE_CLEAR_TIMEOUT_SECONDS, shield=True) as scope:
             try:
-                await owner.evaluate(_MESSAGE_COMPOSER_CLEANUP_JS, {"message": message})
+                await pacer.evaluate(
+                    owner,
+                    _MESSAGE_COMPOSER_CLEANUP_JS,
+                    {"message": message},
+                    kind="key",
+                )
             except Exception:
                 logger.debug("Could not clear tool-owned message text", exc_info=True)
         if scope.cancel_called:
@@ -1785,8 +1799,10 @@ class MessageSender:
         )
         try:
             await decline.wait_for(state="visible", timeout=_CONTACT_DIALOG_TIMEOUT_MS)
-            await decline.click()
+            await pacer.click(decline)
             await decline.wait_for(state="hidden", timeout=_CONTACT_DIALOG_TIMEOUT_MS)
+        except GateRefusedError:
+            raise
         except Exception:
             # No dialog, the usual case. One that stayed open reads as not sent.
             logger.debug("No contact info dialog answered", exc_info=True)
@@ -2500,6 +2516,10 @@ class MessageSender:
                             target=target,
                             owner=owner,
                         )
+                    except GateRefusedError:
+                        # The pacer refused before the click: nothing left.
+                        may_have_submitted = False
+                        raise
                     except Exception:
                         logger.debug(
                             "Message submission did not complete", exc_info=True
