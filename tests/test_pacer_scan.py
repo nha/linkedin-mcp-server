@@ -51,6 +51,9 @@ ACTIONS = {
     "route",
     "scroll_into_view_if_needed",
     "select_option",
+    "select_text",
+    "set_viewport_size",
+    "insert_text",
     "set_checked",
     "set_content",
     "set_input_files",
@@ -62,6 +65,8 @@ ACTIONS = {
 #: on ``.request`` (the context's own HTTP client).
 DEVICES = {"mouse", "keyboard", "touchscreen"}
 HTTP_VERBS = {"delete", "fetch", "get", "head", "patch", "post", "put"}
+#: Names a page or context goes by, whose ``.request`` is an HTTP client.
+CLIENT_OWNERS = {"page", "_page", "context", "_context", "browser", "_browser"}
 
 ALLOWED_ACTIONS = {
     # The type of a Windows ACL entry, not Playwright's typing.
@@ -95,7 +100,8 @@ ALLOWED_HTTP = {
 #: What a script does when it makes a page act.
 ACTING_SCRIPT = re.compile(
     r"\.click\s*\(|\.submit\s*\(|requestSubmit|\bfetch\s*\(|XMLHttpRequest"
-    r"|sendBeacon|WebSocket|EventSource|scrollTo\b|scrollBy|scrollIntoView"
+    r"|sendBeacon|WebSocket|EventSource|scrollTo\b|scrollBy|scrollIntoView|\.scroll\s*\("
+    r"|\[\s*['\"](click|submit|focus|fetch|scroll\w*)['\"]\s*\]"
     r"|scroll(Top|Left)\s*[-+]?=(?!=)|execCommand|dispatchEvent|\.focus\s*\("
     r"|window\.open|\blocation\s*=(?!=)|location\.(href\s*=(?!=)|assign|replace|reload)"
     r"|history\.(push|replace)State|\.src\s*=(?!=)"
@@ -130,16 +136,45 @@ def offenders(
 ) -> list[str]:
     """The calls in *source* (the file at *path*) that go around the pacer."""
     found = []
-    for node in ast.walk(ast.parse(source, path)):
+    tree = ast.parse(source, path)
+    # What is handed to the pacer (``pacer.press(page.keyboard, ...)``) or called
+    # is not an alias: the rest is, and an alias hides which call acts.
+    handed = {
+        id(arg)
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and _paced(call.func)
+        for arg in call.args
+    }
+    called = {id(call.func) for call in ast.walk(tree) if isinstance(call, ast.Call)}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and not _paced(node):
             owner = node.value.attr if isinstance(node.value, ast.Attribute) else None
+            if isinstance(node.value, ast.Name):
+                owner = node.value.id
             acts = (
                 node.attr in ACTIONS
                 or owner in DEVICES
                 or (owner == "request" and node.attr in HTTP_VERBS)
+                # ``mouse = page.mouse``, ``api = context.request``
+                or (node.attr in DEVICES and id(node) not in handed)
+                or (node.attr == "request" and owner in CLIENT_OWNERS)
+                # ``run = page.evaluate``
+                or (node.attr in SCRIPT_CALLS and id(node) not in called)
             )
             if acts and (path, node.attr) not in ALLOWED_ACTIONS:
                 found.append(f"{path}:{node.lineno} .{node.attr}")
+        # ``getattr(locator, "click")``
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) > 1
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value in ACTIONS | SCRIPT_CALLS | DEVICES
+        ):
+            found.append(f"{path}:{node.lineno} getattr {node.args[1].value!r}")
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
@@ -230,6 +265,13 @@ async def go(page, locator, built):
     await page.evaluate("() => location.href")
     await page.screenshot(full_page=True)
     await pacer.click(locator)
+    await pacer.press(page.keyboard, "Enter")
+    kb = page.keyboard
+    api = page.context.request
+    run = page.evaluate
+    await getattr(locator, "click")()
+    await page.evaluate("() => { row.scroll({top: 0}) }")
+    await page.evaluate("() => el['click']()")
 """
     found = offenders(source, "x.py", {"SCRIPT": "() => fetch('/voyager')"}.get)
 
@@ -238,10 +280,18 @@ async def go(page, locator, built):
             "imports httpx",
             "imports urllib.request.urlopen",
             ".click",
+            ".mouse",
             ".wheel",
+            ".request",
             ".get",
+            ".keyboard",
+            ".request",
+            ".evaluate",
+            "getattr 'click'",
             "script runs 'fetch('",
             "script runs 'scrollTop ='",
+            "script runs '.scroll('",
+            "script runs \"['click']\"",
             "unreadable script",
             "full-page screenshot",
         ]
