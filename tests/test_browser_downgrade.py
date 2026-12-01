@@ -638,12 +638,18 @@ def _fake_playwright(
     class _Page:
         url = "about:blank"
 
+        def on(self, event, handler):
+            return None
+
         async def close(self):
             return None
 
     class _Context:
         def __init__(self):
             self.pages = [_Page()]
+
+        def on(self, event, handler):
+            return None
 
         async def close(self):
             return None

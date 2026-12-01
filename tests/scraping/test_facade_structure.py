@@ -36,7 +36,7 @@ PUBLIC_SIGNATURES = {
     "extract_page": "(self, url: 'str', section_name: 'str', max_scrolls: 'int | None' = None) -> 'ExtractedSection'",
     "get_company_employees": "(self, company_name: 'str', keywords: 'str | None' = None) -> 'dict[str, Any]'",
     "get_conversation": "(self, linkedin_username: 'str | None' = None, thread_id: 'str | None' = None, index: 'int' = 0) -> 'dict[str, Any]'",
-    "get_inbox": "(self, limit: 'int' = 20) -> 'dict[str, Any]'",
+    "get_inbox": "(self, limit: 'int' = 8) -> 'dict[str, Any]'",
     "get_my_profile": "(self, sections: 'set[str] | None' = None, callbacks: 'ProgressCallback | None' = None, max_scrolls: 'int | None' = None) -> 'dict[str, Any]'",
     "get_page_text": "(self) -> 'str'",
     "get_saved_jobs": "(self, max_pages: 'int' = 3) -> 'dict[str, Any]'",
@@ -45,13 +45,14 @@ PUBLIC_SIGNATURES = {
     "scrape_job": "(self, job_id: 'str') -> 'dict[str, Any]'",
     "scrape_person": "(self, username: 'str', requested: 'set[str]', callbacks: 'ProgressCallback | None' = None, max_scrolls: 'int | None' = None, *, main_profile_already_loaded: 'bool' = False, allow_self_alias: 'bool' = False) -> 'dict[str, Any]'",
     "search_companies": "(self, keywords: 'str') -> 'dict[str, Any]'",
-    "search_conversations": "(self, keywords: 'str', limit: 'int' = 20) -> 'dict[str, Any]'",
-    "search_jobs": "(self, keywords: 'str', location: 'str | None' = None, max_pages: 'int' = 3, date_posted: 'str | None' = None, job_type: 'str | None' = None, experience_level: 'str | None' = None, work_type: 'str | None' = None, easy_apply: 'bool' = False, sort_by: 'str | None' = None, tool_timeout: 'float' = 180.0) -> 'dict[str, Any]'",
+    "search_conversations": "(self, keywords: 'str', limit: 'int' = 8) -> 'dict[str, Any]'",
+    "search_jobs": "(self, keywords: 'str', location: 'str | None' = None, max_pages: 'int' = 3, date_posted: 'str | None' = None, job_type: 'str | None' = None, experience_level: 'str | None' = None, work_type: 'str | None' = None, easy_apply: 'bool' = False, sort_by: 'str | None' = None, tool_timeout: 'float' = 600.0) -> 'dict[str, Any]'",
     "search_people": "(self, keywords: 'str', location: 'str | None' = None, network: 'list[str] | None' = None, current_company: 'str | None' = None) -> 'dict[str, Any]'",
     "search_posts": "(self, keywords: 'str', date_posted: 'str | None' = None, max_pages: 'int' = 3) -> 'dict[str, Any]'",
     "send_message": "(self, linkedin_username: 'str', message: 'str', *, confirm_send: 'bool', profile_urn: 'str | None' = None, preview: 'bool' = False) -> 'dict[str, Any]'",
     "reply_in_thread": "(self, thread_id: 'str', message: 'str', *, confirm_send: 'bool', preview: 'bool' = False, attachments: 'list[str] | None' = None) -> 'dict[str, Any]'",
     "message_job_poster": "(self, job_id: 'str', message: 'str', *, confirm_send: 'bool', preview: 'bool' = False) -> 'dict[str, Any]'",
+    "easy_apply": "(self, job_id: 'str', message: 'str', *, cv_path: 'str | None' = None, confirm_submit: 'bool', screenshot_path: 'str | None' = None) -> 'dict[str, Any]'",
 }
 
 DELEGATES = {
@@ -77,6 +78,7 @@ DELEGATES = {
     "send_message": ("_message_sender", "send_message"),
     "reply_in_thread": ("_message_sender", "reply_in_thread"),
     "message_job_poster": ("_message_sender", "message_job_poster"),
+    "easy_apply": ("_easy_apply", "easy_apply"),
 }
 
 DELEGATE_CALLS = {
@@ -102,6 +104,7 @@ DELEGATE_CALLS = {
     "send_message": "self._message_sender.send_message(linkedin_username, message, confirm_send=confirm_send, profile_urn=profile_urn, preview=preview)",
     "reply_in_thread": "self._message_sender.reply_in_thread(thread_id, message, confirm_send=confirm_send, preview=preview, attachments=attachments)",
     "message_job_poster": "self._message_sender.message_job_poster(job_id, message, confirm_send=confirm_send, preview=preview)",
+    "easy_apply": "self._easy_apply.easy_apply(job_id, message, cv_path=cv_path, confirm_submit=confirm_submit, screenshot_path=screenshot_path)",
 }
 
 FACADE_STATE = {
@@ -110,6 +113,7 @@ FACADE_STATE = {
     "_connection",
     "_content",
     "_conversations",
+    "_easy_apply",
     "_feed",
     "_jobs",
     "_message_sender",

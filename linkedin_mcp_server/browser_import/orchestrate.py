@@ -38,6 +38,7 @@ from linkedin_mcp_server.browser_import.extract import (
     read_li_at_meta,
 )
 from linkedin_mcp_server.common_utils import harden_linkedin_tree, secure_write_text
+from linkedin_mcp_server.core import pacer
 
 from linkedin_mcp_server.exceptions import (
     BrowserBusyError,
@@ -216,6 +217,7 @@ async def import_session_from_browser(
     Returns ``True`` on a validated, persisted session, ``False`` when a live
     ``li_at`` was found but no browser's session was accepted by LinkedIn.
     """
+    pacer.refuse_if_held()
     live, skipped = await asyncio.to_thread(_discover_and_rank, browser)
     if not live:
         raise _no_live_session_error(skipped)

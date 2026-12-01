@@ -20,6 +20,10 @@
         "coroutine": true,
         "signature": "(self, username: 'str', *, note: 'str | None' = None) -> 'dict[str, Any]'"
       },
+      "easy_apply": {
+        "coroutine": true,
+        "signature": "(self, job_id: 'str', message: 'str', *, cv_path: 'str | None' = None, confirm_submit: 'bool', screenshot_path: 'str | None' = None) -> 'dict[str, Any]'"
+      },
       "extract_feed": {
         "coroutine": true,
         "signature": "(self, num_posts: 'int' = 10) -> 'ExtractedSection'"
@@ -38,7 +42,7 @@
       },
       "get_inbox": {
         "coroutine": true,
-        "signature": "(self, limit: 'int' = 20) -> 'dict[str, Any]'"
+        "signature": "(self, limit: 'int' = 8) -> 'dict[str, Any]'"
       },
       "get_my_profile": {
         "coroutine": true,
@@ -82,11 +86,11 @@
       },
       "search_conversations": {
         "coroutine": true,
-        "signature": "(self, keywords: 'str', limit: 'int' = 20) -> 'dict[str, Any]'"
+        "signature": "(self, keywords: 'str', limit: 'int' = 8) -> 'dict[str, Any]'"
       },
       "search_jobs": {
         "coroutine": true,
-        "signature": "(self, keywords: 'str', location: 'str | None' = None, max_pages: 'int' = 3, date_posted: 'str | None' = None, job_type: 'str | None' = None, experience_level: 'str | None' = None, work_type: 'str | None' = None, easy_apply: 'bool' = False, sort_by: 'str | None' = None, tool_timeout: 'float' = 180.0) -> 'dict[str, Any]'"
+        "signature": "(self, keywords: 'str', location: 'str | None' = None, max_pages: 'int' = 3, date_posted: 'str | None' = None, job_type: 'str | None' = None, experience_level: 'str | None' = None, work_type: 'str | None' = None, easy_apply: 'bool' = False, sort_by: 'str | None' = None, tool_timeout: 'float' = 600.0) -> 'dict[str, Any]'"
       },
       "search_people": {
         "coroutine": true,
@@ -103,6 +107,7 @@
     },
     "tool_methods": [
       "connect_with_person",
+      "easy_apply",
       "extract_feed",
       "extract_page",
       "get_company_employees",
@@ -158,6 +163,59 @@
           },
           "required": [
             "linkedin_username"
+          ],
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "easy_apply": {
+        "input": {
+          "additionalProperties": false,
+          "properties": {
+            "confirm_submit": {
+              "description": "Must be True to submit; False walks to the submit\nstep, reports it (status ``ready``) and submits nothing.",
+              "type": "boolean"
+            },
+            "cv_path": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Absolute path of the CV file to upload."
+            },
+            "job_id": {
+              "description": "LinkedIn job ID (e.g., \"4469816503\")",
+              "type": "string"
+            },
+            "message": {
+              "description": "Text for the form's free field (cover letter, additional\ninformation); line breaks are kept.",
+              "type": "string"
+            },
+            "screenshot_path": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Where to save a screenshot of the last screen,\nthe proof of a submission."
+            }
+          },
+          "required": [
+            "job_id",
+            "message",
+            "confirm_submit"
           ],
           "type": "object"
         },
@@ -313,9 +371,9 @@
           "additionalProperties": false,
           "properties": {
             "limit": {
-              "default": 20,
-              "description": "Maximum number of conversations to load (1-50, default 20)",
-              "maximum": 50,
+              "default": 8,
+              "description": "Maximum number of conversations to load (1-10, default 8). Each\none is opened to learn its thread id: a paced, counted page load\nof about half a minute.",
+              "maximum": 10,
               "minimum": 1,
               "type": "integer"
             }
@@ -364,7 +422,7 @@
             "max_scrolls": {
               "anyOf": [
                 {
-                  "maximum": 50,
+                  "maximum": 10,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -406,7 +464,7 @@
             "max_scrolls": {
               "anyOf": [
                 {
-                  "maximum": 50,
+                  "maximum": 10,
                   "minimum": 1,
                   "type": "integer"
                 },
@@ -415,7 +473,7 @@
                 }
               ],
               "default": null,
-              "description": "Maximum pagination attempts per section to load more content.\nOn detail sections (experience, certifications, skills, etc.) this\nis the max number of \"Show more\" button clicks. On activity/posts\nit is the max scroll-to-bottom iterations. Applies to all sections\nin this call. Default (None) uses 5 for detail sections and 10 for\nposts. Increase when a profile has many items in a section\n(e.g., 30+ certifications, max_scrolls=20). To avoid slowing down\nother sections, request heavy sections in a separate call."
+              "description": "Maximum pagination attempts per section to load more content.\nOn detail sections (experience, certifications, skills, etc.) this\nis the max number of \"Show more\" button clicks. On activity/posts\nit is the max scroll-to-bottom iterations. Applies to all sections\nin this call (1-10). Default (None) uses 5 for detail sections and\n10 for posts. Every scroll and click is paced, so request few\nsections per call, and a heavy section in a call of its own."
             },
             "sections": {
               "anyOf": [
@@ -589,9 +647,9 @@
               "type": "string"
             },
             "limit": {
-              "default": 20,
-              "description": "Maximum number of search-result rows to enumerate as\nconversation references (1-50, default 20). Each enumeration\nselects the row in LinkedIn's UI and may mark it as read, so\na low cap is preferable for noisy queries.",
-              "maximum": 50,
+              "default": 8,
+              "description": "Maximum number of search-result rows to enumerate as\nconversation references (1-10, default 8). Each enumeration\nselects the row in LinkedIn's UI, may mark it as read, and is a\npaced, counted page load of about half a minute.",
+              "maximum": 10,
               "minimum": 1,
               "type": "integer"
             }

@@ -9,7 +9,7 @@ from patchright.async_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 
-from linkedin_mcp_server.core.exceptions import AuthenticationError
+from linkedin_mcp_server.core.exceptions import AuthenticationError, HeldError
 from linkedin_mcp_server.core.auth import (
     _REMEMBER_ME_CONTAINER_SELECTOR,
     detect_auth_barrier,
@@ -199,8 +199,8 @@ async def test_the_quick_check_asks_the_page_for_a_picker():
     "url",
     [
         "https://www.linkedin.com/login",
-        "https://de.linkedin.com/checkpoint/challenge/",
-        "https://linkedin.com/authwall",
+        "https://de.linkedin.com/uas/login",
+        "https://linkedin.com/checkpoint/lg/sign-in-another-account",
     ],
 )
 async def test_linkedin_s_own_auth_routes_still_count(url: str):
@@ -214,6 +214,23 @@ async def test_linkedin_s_own_auth_routes_still_count(url: str):
 
     assert result is not None
     assert "auth blocker URL" in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://de.linkedin.com/checkpoint/challenge/",
+        "https://linkedin.com/authwall",
+    ],
+)
+async def test_a_security_check_is_a_hold_and_never_a_barrier(url: str):
+    """A barrier leads to another login; a check ends everything."""
+    page = _barrier_page()
+    page.url = url
+
+    with pytest.raises(HeldError, match="security check"):
+        await detect_auth_barrier(page)
 
 
 @pytest.mark.asyncio

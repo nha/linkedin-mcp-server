@@ -25,6 +25,7 @@ from linkedin_mcp_server.scraping.conversations import (
     strip_select_conversation_prefix,
 )
 from linkedin_mcp_server.scraping.link_metadata import Reference
+from linkedin_mcp_server.scraping.message_sender import MessageSender
 from linkedin_mcp_server.scraping.navigation import PageNavigator
 from linkedin_mcp_server.scraping.profile_page import ProfilePageReader
 from linkedin_mcp_server.scraping.session import ScrapingSession
@@ -178,11 +179,9 @@ class TestExtractConversationThreadRefs:
         """The label is how a consumer tells an inbox row from a search hit."""
         reader = _reader(mock_page)
         mock_page.evaluate = AsyncMock(
-            return_value=[
-                {
-                    "ariaLabel": "Select conversation with Jacki McMahan",
-                    "threadId": "2-aaa",
-                },
+            side_effect=[
+                [{"index": 0, "ariaLabel": "Select conversation with Jacki McMahan"}],
+                "2-aaa",
             ]
         )
 
@@ -205,8 +204,9 @@ class TestExtractConversationThreadRefs:
         for a display name that stripped to nothing."""
         reader = _reader(mock_page)
         mock_page.evaluate = AsyncMock(
-            return_value=[
-                {"ariaLabel": "Select conversation with ", "threadId": "2-aaa"},
+            side_effect=[
+                [{"index": 0, "ariaLabel": "Select conversation with "}],
+                "2-aaa",
             ]
         )
 
@@ -626,6 +626,51 @@ class TestGetInbox:
 
 
 class TestGetConversation:
+    async def test_reply_opens_the_url_get_conversation_opens(self, mock_page):
+        """One URL for one thread: ``==`` escaped, as get_conversation opens it.
+
+        On 2026-11-08 the reply opened a recruiter's InMail with ``==`` raw and
+        the read opened ``%3D%3D``, so the read could not vouch for the page
+        the reply saw.
+        """
+        thread_id = "2-ZjFiNDc3OWYtNWM2MS00YTc5LWEwOTctZmVlZDJjOTgxZDNiXzEwMA=="
+        reader = _reader(mock_page)
+        read_nav = AsyncMock()
+        with (
+            patch.object(PageNavigator, "_navigate_to_page", read_nav),
+            patch.object(reader, "_wait_for_main_text", new_callable=AsyncMock),
+            patch.object(
+                reader, "_scroll_main_scrollable_region", new_callable=AsyncMock
+            ),
+            patch.object(
+                PageContentReader,
+                "_extract_root_content",
+                new_callable=AsyncMock,
+                return_value=_root("Hello!"),
+            ),
+        ):
+            await reader.get_conversation(thread_id=thread_id)
+
+        class Opened(Exception):
+            pass
+
+        reply_nav = AsyncMock(side_effect=Opened)
+        session = ScrapingSession(mock_page)
+        sender = MessageSender(session, PageNavigator(session))
+        sender._own_name = "Nicolas HA"
+        with (
+            patch.object(PageNavigator, "_navigate_to_page", reply_nav),
+            pytest.raises(Opened),
+        ):
+            await sender.reply_in_thread(thread_id, "Hi", confirm_send=True)
+
+        escaped = (
+            "https://www.linkedin.com/messaging/thread/"
+            "2-ZjFiNDc3OWYtNWM2MS00YTc5LWEwOTctZmVlZDJjOTgxZDNiXzEwMA%3D%3D/"
+        )
+        read_nav.assert_awaited_once_with(escaped)
+        reply_nav.assert_awaited_once_with(escaped)
+
     async def test_returns_conversation_by_thread_id(self, mock_page):
         reader = _reader(mock_page)
         nav_mock = AsyncMock()
@@ -925,7 +970,7 @@ class TestSearchConversations:
         ):
             result = await reader.search_conversations("Jacki")
 
-        mock_refs.assert_awaited_once_with(limit=20, context="search_results")
+        mock_refs.assert_awaited_once_with(limit=8, context="search_results")
         assert result["references"]["search_results"] == [
             first,
             duplicate,

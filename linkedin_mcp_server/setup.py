@@ -22,7 +22,8 @@ from linkedin_mcp_server.core import (
     resolve_remember_me_prompt,
     wait_for_manual_login,
 )
-from linkedin_mcp_server.core import gate
+from linkedin_mcp_server.core import gate, pacer
+from linkedin_mcp_server.core.exceptions import GateRefusedError
 from linkedin_mcp_server.exceptions import BrowserBusyError
 from linkedin_mcp_server.login_viewer import LoginViewer, VIEWER_WALL_SECONDS
 from linkedin_mcp_server.process_tree import (
@@ -73,6 +74,9 @@ async def interactive_login(
     """
     if user_data_dir is None:
         user_data_dir = get_profile_dir()
+
+    # Ahead of the rotation below: a held account signs in to nothing.
+    pacer.refuse_if_held()
 
     # A manual login means a new session, possibly for a different account, so
     # the previous profile must not be reused: Chromium would keep its existing
@@ -352,7 +356,12 @@ async def _run_login(
             # the same exact click target before the normal manual-login wait.
             for _ in range(3):
                 await asyncio.sleep(2)
-                if await resolve_remember_me_prompt(browser.page):
+                if pacer.refusal() is not None:
+                    break
+                try:
+                    if await resolve_remember_me_prompt(browser.page):
+                        break
+                except GateRefusedError:
                     break
 
             # Wait for manual login completion. The budget comes from
@@ -385,6 +394,8 @@ async def _run_login(
                 failure = RuntimeError("cookie export failed")
                 return False
             print(f"Profile saved to {user_data_dir}")
+            if held := pacer.refusal():
+                print(f"   {held}")
             return True
         except BaseException as exc:
             failure = exc

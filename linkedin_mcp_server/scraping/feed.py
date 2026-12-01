@@ -11,6 +11,7 @@ import anyio
 import anyio.lowlevel
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from linkedin_mcp_server.core import pacer
 from linkedin_mcp_server.core.exceptions import LinkedInScraperException
 from linkedin_mcp_server.error_diagnostics import build_issue_diagnostics
 from linkedin_mcp_server.scraping.content import PageContentReader
@@ -219,7 +220,7 @@ class FeedScraper:
 
         viewport = page.viewport_size or {"width": 1280, "height": 720}
         cx, cy = viewport["width"] // 2, viewport["height"] // 2
-        await page.mouse.move(cx, cy)
+        await pacer.mouse_move(page.mouse, cx, cy)
 
         for i in range(_MAX_SCROLLS):
             count = len(captured_urls)
@@ -227,7 +228,7 @@ class FeedScraper:
             if count >= num_posts:
                 break
 
-            await page.mouse.wheel(0, _WHEEL_DELTA)
+            await pacer.mouse_wheel(page.mouse, 0, _WHEEL_DELTA)
 
             new_count = count
             for _ in range(int(_BATCH_WAIT)):

@@ -16,7 +16,7 @@ import pytest
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
-from linkedin_mcp_server.core import gate
+from linkedin_mcp_server.core import gate, pacer
 from linkedin_mcp_server.core.exceptions import RateLimitError
 from linkedin_mcp_server.error_handler import raise_tool_error
 from linkedin_mcp_server.sequential_tool_middleware import (
@@ -53,17 +53,17 @@ def _gate(monkeypatch, *answers: dict[str, Any] | None) -> list[tuple[str, dict]
 
 
 def test_only_the_gate_navigates():
-    """A new code path cannot load a LinkedIn page without asking the gate."""
+    """A new code path cannot load a LinkedIn page without asking the gate: the
+    browser's navigations are in the pacer, and only the gate calls its ``goto``."""
     offenders = []
     for path in PACKAGE.rglob("*.py"):
-        if path == Path(gate.__file__).resolve():
+        if path == Path(pacer.__file__).resolve():
             continue
         for node in ast.walk(ast.parse(path.read_text(), str(path))):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr in NAVIGATIONS
-            ):
+            if not (isinstance(node, ast.Attribute) and node.attr in NAVIGATIONS):
+                continue
+            paced = isinstance(node.value, ast.Name) and node.value.id == "pacer"
+            if not (paced and path == Path(gate.__file__).resolve()):
                 offenders.append(f"{path.relative_to(PACKAGE)}:{node.lineno}")
     assert offenders == []
 

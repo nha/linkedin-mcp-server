@@ -33,6 +33,8 @@ import logging
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
 import linkedin_mcp_server.scraping.connection as connection
+from linkedin_mcp_server.core import pacer
+from linkedin_mcp_server.core.exceptions import GateRefusedError
 from linkedin_mcp_server.scraping.connection import ActionSignals
 from linkedin_mcp_server.scraping.identifiers import (
     normalize_person_identifier,
@@ -336,8 +338,10 @@ class ConnectionActions:
         if count == 0:
             return False
         try:
-            await buttons.nth(count - 1).click(timeout=timeout)
+            await pacer.click(buttons.nth(count - 1), kind="write", timeout=timeout)
             return True
+        except GateRefusedError:
+            raise
         except Exception:
             logger.debug("Primary dialog button click failed", exc_info=True)
             return False
@@ -348,14 +352,16 @@ class ConnectionActions:
         try:
             if await self._session.page.locator(_DIALOG_TEXTAREA_SELECTOR).count() == 0:
                 return False
-            await locator.fill(value, timeout=timeout)
+            await pacer.fill(locator, value, timeout=timeout)
             return True
+        except GateRefusedError:
+            raise
         except Exception:
             return False
 
     async def _dismiss_dialog(self) -> None:
         """Dismiss any open dialog via Escape key (structural)."""
-        await self._session.page.keyboard.press("Escape")
+        await pacer.press(self._session.page.keyboard, "Escape")
         try:
             await self._session.page.wait_for_selector(
                 _DIALOG_SELECTOR, state="hidden", timeout=3000
@@ -450,7 +456,11 @@ class ConnectionActions:
         contents itself.
         """
         try:
-            clicked = await self._session.page.evaluate(OPEN_MORE_BUTTON_JS)
+            clicked = await pacer.evaluate(
+                self._session.page, OPEN_MORE_BUTTON_JS, kind="click"
+            )
+        except GateRefusedError:
+            raise
         except Exception:
             logger.debug("More button click via JS failed", exc_info=True)
             return False
@@ -475,7 +485,13 @@ class ConnectionActions:
         mitigations. Returns True iff the click landed.
         """
         try:
-            return bool(await self._session.page.evaluate(CLICK_INCOMING_ACCEPT_JS))
+            return bool(
+                await pacer.evaluate(
+                    self._session.page, CLICK_INCOMING_ACCEPT_JS, kind="write"
+                )
+            )
+        except GateRefusedError:
+            raise
         except Exception:
             logger.debug("Incoming accept click via JS failed", exc_info=True)
             return False
@@ -559,7 +575,7 @@ class ConnectionActions:
                 )
                 btn_count = await buttons.count()
                 if btn_count >= 2:
-                    await buttons.nth(btn_count - 2).click()
+                    await pacer.click(buttons.nth(btn_count - 2))
                     try:
                         await self._session.page.wait_for_selector(
                             _DIALOG_TEXTAREA_SELECTOR,
@@ -595,9 +611,13 @@ class ConnectionActions:
             btn_count = await buttons.count()
             if btn_count > 0:
                 try:
-                    await buttons.nth(btn_count - 1).focus()
-                    await self._session.page.keyboard.press("Enter")
+                    await pacer.focus(buttons.nth(btn_count - 1))
+                    await pacer.press(
+                        self._session.page.keyboard, "Enter", kind="write"
+                    )
                     sent = not await self._dialog_is_open(timeout=2000)
+                except GateRefusedError:
+                    raise
                 except Exception:
                     logger.debug("Keyboard submit fallback failed", exc_info=True)
             if not sent:
@@ -675,7 +695,9 @@ class ConnectionActions:
             btn_count = 0
         if btn_count >= 3:
             try:
-                await buttons.nth(btn_count - 2).click()
+                await pacer.click(buttons.nth(btn_count - 2))
+            except GateRefusedError:
+                raise
             except Exception:
                 logger.debug("Could not open invite note editor", exc_info=True)
             try:
@@ -809,7 +831,9 @@ class ConnectionActions:
                 # Close the menu before any subsequent navigation so it
                 # doesn't intercept the upcoming page transition.
                 try:
-                    await self._session.page.keyboard.press("Escape")
+                    await pacer.press(self._session.page.keyboard, "Escape")
+                except GateRefusedError:
+                    raise
                 except Exception:
                     logger.debug("Escape after More-menu reread failed", exc_info=True)
                 logger.info("Post-More signals for %s: signals=%s", username, signals)

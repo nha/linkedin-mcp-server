@@ -11,7 +11,7 @@ import pytest
 from patchright.async_api import Error as PatchrightError
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from linkedin_mcp_server.core.exceptions import AuthenticationError
+from linkedin_mcp_server.core.exceptions import AuthenticationError, HeldError
 from linkedin_mcp_server.scraping import jobs as jobs_module
 from linkedin_mcp_server.scraping.capture import CapturePlan, SectionCapture
 from linkedin_mcp_server.scraping.content import PageContentReader
@@ -1152,8 +1152,8 @@ class TestSearchJobs:
             # A real page reports what its scroll spent, and only that. Twelve
             # seconds of navigation with no scrolling would leave the budget
             # untouched, which is the case this replaced.
-            clock.now += 12.0
-            return captured(mock_page, extracted("Job results"), scroll_seconds=12.0)
+            clock.now += 48.0
+            return captured(mock_page, extracted("Job results"), scroll_seconds=48.0)
 
         async def sleep(seconds: float) -> None:
             clock.now += seconds
@@ -1186,8 +1186,7 @@ class TestSearchJobs:
 
         assert len(seen) == 10
         assert seen[0] == 12.0  # the per-page cap, whatever max_pages says
-        assert seen == [12.0] * 5 + [0.0] * 5  # 60s, spent five pages in
-        assert sum(seen) <= 60.0
+        assert seen == [12.0] * 5 + [0.0] * 5  # 240s, spent five pages in
 
     async def test_a_slow_navigation_does_not_spend_the_scroll_budget(self, mock_page):
         """The budget bounds scrolling, so only scrolling may spend it.
@@ -1304,7 +1303,7 @@ class TestSearchJobs:
                 side_effect=sleep,
             ),
         ):
-            result = await scraper.search_jobs("python", max_pages=10)
+            result = await scraper.search_jobs("python", max_pages=10, tool_timeout=180)
 
         # Seven pages end at 142.9s; an eighth would need 163.6s.
         assert len(seen) == 7
@@ -2234,9 +2233,7 @@ class TestGetSavedJobs:
         ):
             await scraper.get_saved_jobs(max_pages=1)
 
-    async def test_a_redirect_while_scrolling_the_list_is_an_auth_error(
-        self, mock_page
-    ):
+    async def test_a_redirect_to_a_checkpoint_while_scrolling_holds(self, mock_page):
         """A navigation destroys the scroll's context, and that error is generic.
 
         Turned straight into a section diagnostic it hands the caller an empty
@@ -2278,7 +2275,7 @@ class TestGetSavedJobs:
                 "linkedin_mcp_server.scraping.job_pages.scroll_to_bottom",
                 side_effect=redirect,
             ),
-            pytest.raises(AuthenticationError, match="--login"),
+            pytest.raises(HeldError, match="security check"),
         ):
             await scraper.get_saved_jobs(max_pages=1)
 

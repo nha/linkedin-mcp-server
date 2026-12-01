@@ -41,7 +41,7 @@ def register_messaging_tools(
     )
     async def get_inbox(
         ctx: Context,
-        limit: Annotated[int, Field(ge=1, le=50)] = 20,
+        limit: Annotated[int, Field(ge=1, le=10)] = 8,
         extractor: Any | None = None,
     ) -> dict[str, Any]:
         """
@@ -49,7 +49,9 @@ def register_messaging_tools(
 
         Args:
             ctx: FastMCP context for progress reporting
-            limit: Maximum number of conversations to load (1-50, default 20)
+            limit: Maximum number of conversations to load (1-10, default 8). Each
+                one is opened to learn its thread id: a paced, counted page load
+                of about half a minute.
 
         Returns:
             Dict with url, sections (inbox -> raw text), and optional references.
@@ -174,7 +176,7 @@ def register_messaging_tools(
     async def search_conversations(
         keywords: str,
         ctx: Context,
-        limit: Annotated[int, Field(ge=1, le=50)] = 20,
+        limit: Annotated[int, Field(ge=1, le=10)] = 8,
         extractor: Any | None = None,
     ) -> dict[str, Any]:
         """
@@ -184,9 +186,9 @@ def register_messaging_tools(
             keywords: Search keywords to filter conversations
             ctx: FastMCP context for progress reporting
             limit: Maximum number of search-result rows to enumerate as
-                conversation references (1-50, default 20). Each enumeration
-                selects the row in LinkedIn's UI and may mark it as read, so
-                a low cap is preferable for noisy queries.
+                conversation references (1-10, default 8). Each enumeration
+                selects the row in LinkedIn's UI, may mark it as read, and is a
+                paced, counted page load of about half a minute.
 
         Returns:
             Dict with url, sections (search_results -> raw text), and optional references.
@@ -272,10 +274,10 @@ def register_messaging_tools(
 
         Returns:
             Dict with url, status, message, recipient_selected, sent, and
-            retry_safe. ``sent`` is true only after the submitted message's DOM
-            node gains a different opaque event ID; this does not claim delivery
-            or read status. It is false both where nothing was submitted and
-            where the outcome is unknown. ``retry_safe`` separates the two: it
+            retry_safe. ``sent`` is true only once the conversation, reloaded
+            after the send, shows the message (status ``not_sent`` when it does
+            not); this does not claim read status. It is false both where nothing
+            was submitted and where the outcome is unknown. ``retry_safe`` separates the two: it
             is false from the moment a submission is attempted, and calling
             again while it is
             false can deliver the message twice.

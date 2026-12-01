@@ -13,7 +13,7 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools import ToolResult
 
 from linkedin_mcp_server.config import get_config
-from linkedin_mcp_server.core import gate
+from linkedin_mcp_server.core import gate, pacer
 from linkedin_mcp_server.exceptions import BrowserBusyError
 from linkedin_mcp_server.profile_lease import get_profile_lease
 
@@ -60,6 +60,9 @@ class SequentialToolExecutionMiddleware(Middleware):
     ) -> ToolResult:
         tool_name = context.message.name
         arguments = context.message.arguments
+        # A held account refuses every call, cached reads included, so the owner
+        # hears of it.
+        self._answer_with_the_hold(tool_name)
         # A write forgets before it queues too: a read cached now would show the
         # thread without the send still waiting for the lock (/code-review of #8).
         await gate.forget(tool_name)
@@ -72,13 +75,31 @@ class SequentialToolExecutionMiddleware(Middleware):
         token = gate.current_tool.set(tool_name)
         try:
             result = await self._run_serialized(context, call_next, tool_name)
+        except Exception as exc:
+            # A check seen during this call is the cause, whatever the failure
+            # turned into on its way here (a missing element, a signed-out page,
+            # a rate limit): the answer has to say hold.
+            self._answer_with_the_hold(tool_name, exc)
+            raise
         finally:
             gate.current_tool.reset(token)
             # Whether the write landed or failed halfway, the cached copy is suspect.
             await gate.forget(tool_name)
-        if result.structured_content is not None and not result.is_error:
+        if result.is_error:
+            self._answer_with_the_hold(tool_name)
+        # What a read saw while a check appeared may be the check's own page.
+        elif result.structured_content is not None and pacer.hold_refusal() is None:
             await gate.keep(tool_name, arguments, result.structured_content)
         return result
+
+    @staticmethod
+    def _answer_with_the_hold(
+        tool_name: str, cause: BaseException | None = None
+    ) -> None:
+        """Raise the hold's refusal as the call's error, while there is a hold.
+        close_session is exempt: it only lets the browser go."""
+        if tool_name != "close_session" and (held := pacer.hold_refusal()):
+            raise ToolError(f"{held} Do not retry.") from cause
 
     async def _run_serialized(
         self,

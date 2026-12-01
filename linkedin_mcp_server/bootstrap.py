@@ -4281,7 +4281,10 @@ async def _start_login_if_needed(
     if import_task is not None:
         # Imported here, like the other core exceptions in this module, to keep
         # bootstrap out of the config -> core import cycle.
-        from linkedin_mcp_server.core.exceptions import ProxyConnectionError
+        from linkedin_mcp_server.core.exceptions import (
+            ProxyConnectionError,
+            RateLimitError,
+        )
 
         try:
             await import_task
@@ -4291,6 +4294,10 @@ async def _start_login_if_needed(
             # The import itself re-raises this rather than reporting "no
             # session"; swallowing it here would undo that and send the user
             # into a manual login that has to fail through the same proxy.
+            raise
+        except RateLimitError:
+            # A hold, a gate refusal or a limit: a manual login would be the
+            # retry none of them allows.
             raise
         except Exception:  # noqa: BLE001 - any import failure -> manual login
             logger.debug("Auto-import task failed", exc_info=True)
@@ -4504,7 +4511,13 @@ async def invalidate_auth_and_trigger_relogin(
             once rather than opening a browser on it again.
         PeerSessionInPlaceError: ``LOGIN_COMMAND`` is set and a new session
             replaced the dead one meanwhile; the error handler says to retry.
+        HeldError: The account is held or cooling down, so nothing is retired and
+            nobody signs in again.
     """
+    # Imported here, like the other core modules in this module.
+    from linkedin_mcp_server.core import pacer
+
+    pacer.refuse_if_held()
     if command := get_config().browser.login_command:
         global _dead_generation
         async with _lock:

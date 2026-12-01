@@ -535,7 +535,7 @@ def load_from_args(config: AppConfig, argv: Sequence[str]) -> AppConfig:
         type=positive_float,
         default=None,
         metavar="SECONDS",
-        help="Per-tool MCP execution timeout in seconds (default: 180.0)",
+        help="Per-tool MCP execution timeout in seconds (default: 600.0)",
     )
 
     parser.add_argument(
