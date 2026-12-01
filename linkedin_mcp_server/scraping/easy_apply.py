@@ -24,6 +24,7 @@ from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
 import linkedin_mcp_server.scraping.contracts as contracts
 from linkedin_mcp_server.core import gate, pacer
+from linkedin_mcp_server.core.exceptions import GateRefusedError
 from linkedin_mcp_server.scraping.navigation import PageNavigator
 from linkedin_mcp_server.scraping.session import ScrapingSession
 
@@ -200,16 +201,23 @@ class EasyApply:
                         screenshot=await self._shot(screenshot_path),
                         **seen,
                     )
-                await pacer.click(page.locator(SUBMIT_BUTTON).first, kind="write")
                 try:
+                    await pacer.click(page.locator(SUBMIT_BUTTON).first, kind="write")
                     await page.wait_for_selector(
                         SUBMIT_BUTTON, state="detached", timeout=_SUBMIT_TIMEOUT_MS
                     )
-                except PlaywrightTimeoutError:
+                except GateRefusedError:
+                    # The pacer refused before the click: nothing left.
+                    raise
+                except Exception:
+                    # A click can land and still raise, so any other failure
+                    # here may follow an application that was sent.
+                    logger.debug("Easy Apply submit not confirmed", exc_info=True)
                     return easy_apply_result(
                         page.url,
                         "submit_unconfirmed",
-                        "Submit was clicked but the form stayed on screen.",
+                        "Submit was clicked, or may have been, and the form did "
+                        "not confirm it. Check the application before retrying.",
                         retry_safe=False,
                         screenshot=await self._shot(screenshot_path),
                         **seen,
