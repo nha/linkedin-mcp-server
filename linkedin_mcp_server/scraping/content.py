@@ -6,6 +6,8 @@ import logging
 import re
 from typing import Any
 
+from linkedin_mcp_server.core import pacer
+from linkedin_mcp_server.core.exceptions import GateRefusedError
 from linkedin_mcp_server.scraping.session import ScrapingSession
 from linkedin_mcp_server.scraping.text import strip_linkedin_noise
 
@@ -41,12 +43,16 @@ class PageContentReader:
             return False
         target = matches.first
         try:
-            await target.scroll_into_view_if_needed(timeout=timeout)
+            await pacer.scroll_into_view(target, timeout=timeout)
+        except GateRefusedError:
+            raise
         except Exception:
             logger.debug("Scroll failed for button '%s'", text, exc_info=True)
         try:
-            await target.click(timeout=timeout)
+            await pacer.click(target, timeout=timeout)
             return True
+        except GateRefusedError:
+            raise
         except Exception:
             logger.debug("Click failed for button '%s'", text, exc_info=True)
             return False

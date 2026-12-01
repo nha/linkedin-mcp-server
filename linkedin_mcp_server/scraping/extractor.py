@@ -222,7 +222,7 @@ class LinkedInExtractor:
             max_pages=max_pages,
         )
 
-    async def get_inbox(self, limit: int = 20) -> dict[str, Any]:
+    async def get_inbox(self, limit: int = 8) -> dict[str, Any]:
         """List recent conversations from the messaging inbox."""
         return await self._conversations.get_inbox(limit)
 
@@ -238,7 +238,7 @@ class LinkedInExtractor:
         )
 
     async def search_conversations(
-        self, keywords: str, limit: int = 20
+        self, keywords: str, limit: int = 8
     ) -> dict[str, Any]:
         """Search messages by keyword."""
         return await self._conversations.search_conversations(keywords, limit)

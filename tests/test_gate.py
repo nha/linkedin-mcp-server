@@ -16,7 +16,7 @@ import pytest
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
-from linkedin_mcp_server.core import gate
+from linkedin_mcp_server.core import gate, pacer
 from linkedin_mcp_server.core.exceptions import RateLimitError
 from linkedin_mcp_server.error_handler import raise_tool_error
 from linkedin_mcp_server.sequential_tool_middleware import (
@@ -53,17 +53,17 @@ def _gate(monkeypatch, *answers: dict[str, Any] | None) -> list[tuple[str, dict]
 
 
 def test_only_the_gate_navigates():
-    """A new code path cannot load a LinkedIn page without asking the gate."""
+    """A new code path cannot load a LinkedIn page without asking the gate: the
+    browser's navigations are in the pacer, and only the gate calls its ``goto``."""
     offenders = []
     for path in PACKAGE.rglob("*.py"):
-        if path == Path(gate.__file__).resolve():
+        if path == Path(pacer.__file__).resolve():
             continue
         for node in ast.walk(ast.parse(path.read_text(), str(path))):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr in NAVIGATIONS
-            ):
+            if not (isinstance(node, ast.Attribute) and node.attr in NAVIGATIONS):
+                continue
+            paced = isinstance(node.value, ast.Name) and node.value.id == "pacer"
+            if not (paced and path == Path(gate.__file__).resolve()):
                 offenders.append(f"{path.relative_to(PACKAGE)}:{node.lineno}")
     assert offenders == []
 
@@ -165,6 +165,42 @@ async def test_a_cut_answer_is_no_answer(monkeypatch):
     monkeypatch.setattr(gate.urllib.request, "urlopen", cut)
     with pytest.raises(gate.GateRefusedError, match="fails closed"):
         await gate.load(_Page(), "https://www.linkedin.com/feed/", source="login")
+
+
+async def test_a_slow_gate_answer_is_read(monkeypatch):
+    """A gate that answers after 6 s (the dashboard took up to 30 s on
+    2026-11-13) still lets the load through: 5 s used to read it as none."""
+    import http.server
+    import threading
+    import time
+
+    class SlowGate(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["content-length"]))
+            time.sleep(6)
+            body = json.dumps({"allow": True}).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SlowGate)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv(
+            "LINKEDIN_GATE_URL",
+            f"http://127.0.0.1:{server.server_port}/dashboard/linkedin/",
+        )
+        page = _Page()
+        await gate.load(page, "https://www.linkedin.com/feed/", source="login")
+        assert page.visits == ["https://www.linkedin.com/feed/"]
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 async def test_a_send_forgets_the_cached_inbox(monkeypatch):

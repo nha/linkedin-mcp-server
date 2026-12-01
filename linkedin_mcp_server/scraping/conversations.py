@@ -10,6 +10,7 @@ import re
 
 from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from linkedin_mcp_server.core import gate, pacer
 from linkedin_mcp_server.core.exceptions import LinkedInScraperException
 from linkedin_mcp_server.scraping.content import PageContentReader
 from linkedin_mcp_server.scraping.identifiers import (
@@ -41,6 +42,71 @@ logger = logging.getLogger(__name__)
 _SELECT_CONVERSATION_PREFIX_RE = re.compile(
     r"^Select conversation with\s+", re.IGNORECASE
 )
+
+
+# The Ember click handler lives on an inner div; the <li> and <label> don't
+# trigger SPA navigation. No role/aria attributes exist on the clickable
+# element, so class-name selectors are unavoidable here. The aria-label value
+# flows through unmodified: Python strips any known locale prefix to derive a
+# clean participant name for refs.
+_CONVERSATION_ROWS_JS = """({ limit, nameFilter }) => {
+    const labels = Array.from(document.querySelectorAll(
+        'main li label[aria-label]'
+    ));
+    const cap = (limit == null)
+        ? labels.length
+        : Math.min(labels.length, limit);
+    // Normalize the optional participant filter the same way the Python
+    // prefix-strip does (en-US "Select conversation with" verb, collapsed
+    // whitespace) so the JS-side comparison matches. Only a matching row is
+    // ever clicked: clicking marks a row read, so unrelated threads must not
+    // be clicked.
+    const wanted = (nameFilter || '')
+        .replace(/\\s+/g, ' ').trim().toLowerCase();
+    const rows = [];
+    for (let i = 0; i < cap; i++) {
+        const label = labels[i];
+        const ariaLabel = label.getAttribute('aria-label') || '';
+        const rowName = ariaLabel
+            .replace(/^Select conversation with\\s+/i, '')
+            .replace(/\\s+/g, ' ').trim().toLowerCase();
+        if (wanted && rowName !== wanted) continue;
+        if (!label.closest('li')?.querySelector('div[class*="listitem__link"]')) {
+            continue;
+        }
+        rows.push({ index: i, ariaLabel });
+    }
+    return rows;
+}"""
+
+# The list can reorder during the wait between two clicks, so a row is found
+# again by its label, at its old place first. A label that is gone clicks nothing.
+_OPEN_CONVERSATION_ROW_JS = """async ({ index, ariaLabel }) => {
+    const labels = Array.from(document.querySelectorAll(
+        'main li label[aria-label]'
+    ));
+    const same = label => (label?.getAttribute('aria-label') || '') === ariaLabel;
+    const label = same(labels[index]) ? labels[index] : labels.find(same);
+    const clickTarget = label?.closest('li')
+        ?.querySelector('div[class*="listitem__link"]');
+    if (!clickTarget) return null;
+    const before = location.href;
+    clickTarget.click();
+    // Poll for the SPA URL to settle on the thread route. The Ember click
+    // handler can take a moment to bind after the label mounts, and a fixed
+    // sleep races the initial click.
+    let after = before;
+    for (let waits = 0; waits < 12; waits++) {
+        await new Promise(r => setTimeout(r, 100));
+        after = location.href;
+        if (after !== before
+            && /\\/messaging\\/thread\\//.test(after)) break;
+    }
+    const match = after.match(
+        /\\/messaging\\/thread\\/([^/?#]+)/
+    );
+    return match ? match[1] : null;
+}"""
 
 
 def strip_select_conversation_prefix(aria_label: str) -> str:
@@ -117,7 +183,8 @@ class ConversationReader:
     ) -> None:
         """Scroll the largest scrollable region inside main when one exists."""
         for _ in range(attempts):
-            await self._session.page.evaluate(
+            await pacer.evaluate(
+                self._session.page,
                 """({ position }) => {
                     const main = document.querySelector('main');
                     if (!main) return false;
@@ -138,6 +205,7 @@ class ConversationReader:
                     return true;
                 }""",
                 {"position": position},
+                kind="scroll",
             )
             await self._session.delay(pause_time)
 
@@ -191,60 +259,25 @@ class ConversationReader:
             )
             return []
 
-        # The Ember click handler lives on an inner div; the <li> and <label>
-        # don't trigger SPA navigation.  No role/aria attributes exist on the
-        # clickable element, so class-name selectors are unavoidable here.
-        # The aria-label value flows through unmodified — Python strips any
-        # known locale prefix to derive a clean participant name for refs.
-        conversations: list[dict[str, str]] = await self._session.page.evaluate(
-            """async ({ limit, nameFilter }) => {
-                const labels = Array.from(document.querySelectorAll(
-                    'main li label[aria-label]'
-                ));
-                const cap = (limit == null)
-                    ? labels.length
-                    : Math.min(labels.length, limit);
-                // Normalize the optional participant filter the same way the
-                // Python prefix-strip does (en-US "Select conversation with"
-                // verb, collapsed whitespace) so the JS-side comparison
-                // matches. Only the matching row is clicked — clicking marks a
-                // row read, so unrelated threads must not be clicked.
-                const wanted = (nameFilter || '')
-                    .replace(/\\s+/g, ' ').trim().toLowerCase();
-                const results = [];
-                for (let i = 0; i < cap; i++) {
-                    const label = labels[i];
-                    const ariaLabel = label.getAttribute('aria-label') || '';
-                    const rowName = ariaLabel
-                        .replace(/^Select conversation with\\s+/i, '')
-                        .replace(/\\s+/g, ' ').trim().toLowerCase();
-                    if (wanted && rowName !== wanted) continue;
-                    const clickTarget = label.closest('li')
-                        ?.querySelector('div[class*="listitem__link"]');
-                    if (!clickTarget) continue;
-                    const before = location.href;
-                    clickTarget.click();
-                    // Poll for the SPA URL to settle on the thread route. The
-                    // Ember click handler can take a moment to bind after the
-                    // label mounts, and a fixed sleep races the initial click.
-                    let after = before;
-                    for (let waits = 0; waits < 12; waits++) {
-                        await new Promise(r => setTimeout(r, 100));
-                        after = location.href;
-                        if (after !== before
-                            && /\\/messaging\\/thread\\//.test(after)) break;
-                    }
-                    const match = after.match(
-                        /\\/messaging\\/thread\\/([^/?#]+)/
-                    );
-                    if (match) {
-                        results.push({ ariaLabel, threadId: match[1] });
-                    }
-                }
-                return results;
-            }""",
-            {"limit": limit, "nameFilter": name_filter},
+        # The rows to open are listed first, with nothing clicked: only a row
+        # that will be clicked is asked of the pacer and the gate.
+        rows: list[dict[str, Any]] = await self._session.page.evaluate(
+            _CONVERSATION_ROWS_JS, {"limit": limit, "nameFilter": name_filter}
         )
+        conversations: list[dict[str, str]] = []
+        for row in rows:
+            # Each click loads a thread: counted by the gate, one at a time.
+            thread_id = await pacer.evaluate(
+                self._session.page,
+                _OPEN_CONVERSATION_ROW_JS,
+                row,
+                kind="load",
+                permit=gate.counted(self._session.page.url),
+            )
+            if thread_id:
+                conversations.append(
+                    {"ariaLabel": row["ariaLabel"], "threadId": thread_id}
+                )
         refs: list[Reference] = []
         for conv in conversations:
             ref: Reference = {
@@ -377,7 +410,7 @@ class ConversationReader:
                 "Messaging search results did not load in time."
             ) from exc
 
-    async def get_inbox(self, limit: int = 20) -> dict[str, Any]:
+    async def get_inbox(self, limit: int = 8) -> dict[str, Any]:
         """List recent conversations from the messaging inbox."""
         url = "https://www.linkedin.com/messaging/"
         await self._navigator._navigate_to_page(url)
@@ -476,7 +509,7 @@ class ConversationReader:
         )
 
     async def search_conversations(
-        self, keywords: str, limit: int = 20
+        self, keywords: str, limit: int = 8
     ) -> dict[str, Any]:
         """Search messages by keyword.
 

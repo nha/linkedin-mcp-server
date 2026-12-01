@@ -180,12 +180,7 @@ async def _describe(tmp_path: Path, *, headless: bool) -> dict:
         try:
             with IdentityServer() as server:
                 described = await describe_browser(manager.page, server.url)
-            # Read before the close, because ``_no_window_available`` is set
-            # during the launch and nothing after it changes the answer.
             described["windowless"] = manager._windowless
-            # Whether this machine turned out to have nowhere to put a window,
-            # which is a fact about the machine rather than about the browser.
-            described["noWindowAvailable"] = manager._no_window_available
         finally:
             # Closed by name rather than through ``async with``, so the browser
             # is torn down on the measurement's failure as well as its success.
@@ -557,14 +552,9 @@ class TestNothingAnnouncesAutomation:
     async def test_the_default_launch_uses_the_hidden_target_where_it_can(
         self, default_mode
     ):
-        """The hidden target was used, and not quietly given up on.
-
-        ``_windowless`` is not merely the platform predicate restated. Its
-        third term is ``not self._no_window_available``, which the launch sets
-        when a headed browser is refused and the fallback to Chromium's real
-        headless mode runs instead. A fallback is consistent with itself, so
-        every other assertion here would pass it; this is the one that does
-        not.
+        """The hidden target is used wherever the platform has one. A launch
+        that gets no window fails instead, which reaches this fixture as a
+        browser that could not start.
 
         What it does *not* prove is that no window is on screen. That takes a
         window-server query, and the two ways the page could be the wrong one
@@ -573,15 +563,6 @@ class TestNothingAnnouncesAutomation:
         ``tests/test_hidden_target.py``.
         """
         from linkedin_mcp_server.hidden_target import hidden_target_is_supported
-
-        if default_mode["noWindowAvailable"]:
-            # A supported configuration, not a regression: macOS reached over
-            # SSH or run from a launch daemon has no WindowServer, the headed
-            # attempt is refused, and the fallback to real headless is the
-            # right answer. Routed through the same handler as a missing
-            # browser, so it skips on the developer's machine and still fails
-            # in CI, where every runner does have somewhere to put a window.
-            _unavailable("this machine has nowhere to put a window")
 
         assert default_mode["windowless"] == hidden_target_is_supported(), (
             "the default launch fell back to Chromium's headless mode on a "

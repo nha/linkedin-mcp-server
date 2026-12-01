@@ -32,6 +32,21 @@ class RateLimitError(LinkedInScraperException):
         self.suggested_wait_time = suggested_wait_time
 
 
+class GateRefusedError(RateLimitError):
+    """The gate refused the action, or did not answer. The session is kept.
+
+    A rate limit for every caller: what it refuses is not evidence about the
+    session, so nothing retires the profile or opens a login over it.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message, suggested_wait_time=0)
+
+
+class HeldError(GateRefusedError):
+    """A hold or a cooldown (``core/pacer.py``): every LinkedIn action refuses."""
+
+
 class ElementNotFoundError(LinkedInScraperException):
     """Raised when an expected element is not found."""
 

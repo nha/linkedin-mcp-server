@@ -19,6 +19,7 @@ from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from linkedin_mcp_server.callbacks import ProgressCallback
 from linkedin_mcp_server.core import gate as gate_module
+from linkedin_mcp_server.core import pacer as pacer_module
 from linkedin_mcp_server.scraping import capture as capture_module
 from linkedin_mcp_server.scraping import company as company_module
 from linkedin_mcp_server.scraping import feed as feed_module
@@ -193,7 +194,14 @@ async def boundaries(
             "context": values.get("context"),
         }
 
+    @asynccontextmanager
+    async def turn(_kind: str, permit: Any = None) -> AsyncIterator[bool]:
+        yield True if permit is None else await permit()
+
     with (
+        # The checker runs outside pytest too: no pace to wait out, and no hold
+        # or lock file beside the real profile.
+        patch.object(pacer_module, "turn", turn),
         # Scripted pages only, and the checker runs outside pytest's stand-in.
         patch.object(
             gate_module,

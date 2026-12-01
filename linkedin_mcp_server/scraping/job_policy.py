@@ -152,9 +152,11 @@ def same_job_search(before: tuple[str, str], after: tuple[str, str]) -> bool:
 
 
 # Scrolling is bounded per navigation and across a whole search, because
-# max_pages reaches 10 and tool_timeout_seconds defaults to 180.
+# max_pages reaches 10 and tool_timeout_seconds defaults to 600. The per-page
+# cap counts the time the scrolls take; the total also counts the pacer's waits
+# between them.
 SCROLL_DEADLINE_MAX = 12.0
-SCROLL_BUDGET_TOTAL = 60.0
+SCROLL_BUDGET_TOTAL = 240.0
 
 # A cancelled tool returns nothing, so the search stops itself while there is
 # still time to hand back what it has. Measured: ten navigations of a Paris

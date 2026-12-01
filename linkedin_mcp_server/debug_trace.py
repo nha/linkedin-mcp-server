@@ -162,7 +162,9 @@ async def record_page_trace(
     screenshot_path = screenshot_dir / f"{step_id:03d}-{slug}.png"
     screenshot: str | None = None
     try:
-        await page.screenshot(path=str(screenshot_path), full_page=True)
+        # The viewport only: a full-page capture resizes the page, and LinkedIn
+        # then loads everything below the fold in one burst, unpaced.
+        await page.screenshot(path=str(screenshot_path), full_page=False)
         screenshot = str(screenshot_path)
     except Exception as exc:  # pragma: no cover - best effort diagnostics
         screenshot = f"<error: {exc}>"

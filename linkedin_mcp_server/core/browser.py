@@ -43,6 +43,7 @@ from linkedin_mcp_server.process_tree import (
     remember_detached_process_groups,
 )
 
+from . import pacer
 from .exceptions import NetworkError, ProxyConnectionError
 
 logger = logging.getLogger(__name__)
@@ -142,13 +143,6 @@ class BrowserManager:
         self._context: BrowserContext | None = None
         self._page: Page | None = None
         self._is_authenticated = False
-        #: Set when a headed launch was attempted and refused, which is the only
-        #: reliable way to learn that this machine has nowhere to put a window.
-        #: Per instance rather than per process, deliberately: a fresh manager
-        #: is built for each browser, so this saves a second doomed attempt
-        #: within one launch without cacheing a machine-wide answer that could
-        #: go stale when somebody logs into a desktop session.
-        self._no_window_available = False
         # False until a teardown proves Chromium exited. Pessimistic by default:
         # a launch that is cancelled before close runs must not read as clean.
         # Cleared again by every new launch, so it never speaks for a browser
@@ -191,17 +185,11 @@ class BrowserManager:
     def _windowless(self) -> bool:
         """Whether this launch hides its page in a target rather than a mode.
 
-        Both conditions, and the second is not a preference. Asking for no
-        visible window is not enough on a machine that cannot open one: a headed
-        launch there fails outright, so the only way to run at all is Chromium's
-        headless mode, and the browser then says so on every surface. That is a
-        loss worth announcing rather than hiding, which is why it is logged.
+        Where it does, the launch asks for a window and fails if it gets none:
+        Chromium's headless mode says so on every surface, and an account must
+        never be shown that by surprise.
         """
-        return (
-            self.headless
-            and hidden_target_is_supported()
-            and not self._no_window_available
-        )
+        return self.headless and hidden_target_is_supported()
 
     def _geometry(self) -> dict[str, Any]:
         """The viewport options, decided by the mode this browser actually runs in.
@@ -327,9 +315,6 @@ class BrowserManager:
           authentication succeeded for the page this manager hands out, and
           ``drivers.browser.validate_session`` skips its live check while it is
           true. Carried over, it would answer for a context nobody validated.
-        * ``_no_window_available`` deliberately survives. It records that this
-          machine refused a window, which a second launch on the same machine
-          would only rediscover by opening another doomed headed browser.
         """
         if self._close_interrupted:
             raise BrowserShutdownUnconfirmedError(
@@ -424,114 +409,22 @@ class BrowserManager:
                     self.user_data_dir,
                     **context_options,
                 )
-            except Exception as exc:
+            except Exception:
                 # A launch can leave detached Chromium behind even when Patchright
                 # never returns a context. Retain its group while the Node driver's
                 # ancestry still makes it discoverable.
                 remember_detached_process_groups(self._process_marker)
-                # A headed launch needs somewhere to put a window, and whether
-                # this machine has one cannot be decided from the platform name
-                # alone: a Mac reached over SSH, a launchd daemon, or a CI
-                # runner with no GUI session all look like macOS and all refuse
-                # to open one. Rather than enumerate those, let the attempt
-                # answer it -- that is the one check that cannot be wrong about
-                # a case nobody thought of.
-                #
-                # Narrow on purpose: only when a window was asked for and only
-                # once, so a genuine launch failure still surfaces rather than
-                # being retried into a different error.
-                if not self._windowless:
-                    raise
-                logger.warning(
-                    "Could not start a browser with a window (%s), so Chromium "
-                    "runs in headless mode and will identify itself as "
-                    "HeadlessChrome on every surface.",
-                    type(exc).__name__,
-                )
-                self._no_window_available = True
-
-                # The driver has to be replaced, not reused. It was started
-                # with the attach flag, and that flag lives in *its* process for
-                # its whole life -- restoring the parent environment does
-                # nothing to a child that already read it. A driver that keeps
-                # promoting `other` targets would put a component extension's
-                # page into `context.pages`, and the code below takes the first
-                # one as the page to authenticate and scrape with.
-                # Bounded, and a failure aborts the fallback. Starting another
-                # Chromium while the first driver may still own this profile is
-                # concurrent access, so only a confirmed driver stop may proceed.
-                try:
-                    await asyncio.wait_for(
-                        driver.stop(), timeout=_CLEANUP_TIMEOUT_SECONDS
-                    )
-                except Exception as stop_exc:
-                    logger.warning(
-                        "The refused driver did not stop (%s); aborting the fallback.",
-                        type(stop_exc).__name__,
-                    )
-                    raise exc from None
-                self._playwright = None
-
-                # A stopped driver proves the Node process and the leader it
-                # spawned are gone, and nothing else. Chromium is spawned
-                # detached into its own group, so a refused headed launch can
-                # leave a tree standing that outlives its driver -- and the
-                # fallback below reopens the very same profile directory. That
-                # is concurrent profile access, which is the corruption this
-                # whole module exists to prevent, so this launch's residue is
-                # drained before a second driver is allowed to exist.
-                #
-                # Off the loop: this scans processes and can sleep.
-                drained, cancelled = await await_deferring_cancels(
-                    asyncio.to_thread(
-                        drain_browser_process_marker,
-                        self._process_marker,
-                        containment=self._containment,
-                    )
-                )
-                if not drained:
-                    # Recorded so the teardown below cannot answer from empty
-                    # handles: this launch began a shutdown and did not finish
-                    # it, and only a proved drain may say otherwise.
-                    self._close_interrupted = True
+                if self._windowless:
                     logger.error(
-                        "The refused headed launch left processes on the "
-                        "profile; aborting the headless fallback rather than "
-                        "opening a second browser on it."
+                        "Could not start a browser with a window, and Chromium's "
+                        "headless mode would identify itself as HeadlessChrome: "
+                        "not starting. Run on a machine with a desktop session."
                     )
-                    raise exc from None
-                self._containment = None
-                if cancelled:
-                    # The drain was worth finishing; the fallback is not. Held
-                    # back only until this launch was proved gone, and re-raised
-                    # now rather than opening a browser nobody is waiting for.
-                    raise asyncio.CancelledError
-                driver = await self._start_contained_driver()
+                raise
 
-                context_options["headless"] = True
-                context_options.pop("no_viewport", None)
-                context_options.update(self._geometry())
-                try:
-                    self._context = await driver.chromium.launch_persistent_context(
-                        self.user_data_dir,
-                        **context_options,
-                    )
-                except Exception as retry_exc:
-                    # Logged before it is discarded. The raise below keeps the
-                    # first error because that is the one that says what went
-                    # wrong, but losing the second entirely would leave whoever
-                    # debugs this unable to see that the fallback was even
-                    # tried, let alone how it failed.
-                    logger.warning(
-                        "The headless fallback did not start either: %s: %s",
-                        type(retry_exc).__name__,
-                        retry_exc,
-                    )
-                    # The retry is a chance, not a cover-up. If the browser
-                    # will not start either way the problem was never the
-                    # window, and the first error is the one that says what it
-                    # actually was.
-                    raise exc from None
+            # Before any page does anything: a security check, a 429 or a 999
+            # seen anywhere in this context holds the account.
+            pacer.watch(self._context)
 
             # Patchright starts Chromium in its own POSIX process group. Capture
             # that group before page setup or authentication can fail and before

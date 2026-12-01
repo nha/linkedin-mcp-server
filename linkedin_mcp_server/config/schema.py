@@ -15,7 +15,9 @@ from urllib.parse import unquote, urlsplit
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TOOL_TIMEOUT_SECONDS: float = 180.0
+# Long, because every action waits its turn in ``core/pacer.py``: a page load is
+# at least twenty seconds after the one before it.
+DEFAULT_TOOL_TIMEOUT_SECONDS: float = 600.0
 DEFAULT_LOGIN_TIMEOUT_SECONDS: float = 1800.0  # 30 min; 0 = no limit
 DEFAULT_LOGIN_INLINE_WAIT_SECONDS: float = 25.0  # bounded inline wait
 # Clamp ceiling: scrape time stacks on top of the inline wait inside one tool

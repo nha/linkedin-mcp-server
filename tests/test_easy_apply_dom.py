@@ -141,6 +141,14 @@ async def test_every_step_filled_then_submitted(dom_page, tmp_path):
     assert (tmp_path / "proof.png").stat().st_size > 0
 
 
+async def test_a_submit_click_that_raises_is_not_safe_to_retry(dom_page, tmp_path):
+    stuck = "<button data-live-test-easy-apply-submit-button disabled>qx7</button>"
+    dom_page.set_default_timeout(500)
+    result = await apply(dom_page, job_page([stuck]), tmp_path)
+    assert result["status"] == "submit_unconfirmed" and result["sent"] is False
+    assert result["retry_safe"] is False
+
+
 async def test_without_confirmation_nothing_is_submitted(dom_page, tmp_path):
     result = await apply(
         dom_page,

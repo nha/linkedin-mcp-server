@@ -179,11 +179,9 @@ class TestExtractConversationThreadRefs:
         """The label is how a consumer tells an inbox row from a search hit."""
         reader = _reader(mock_page)
         mock_page.evaluate = AsyncMock(
-            return_value=[
-                {
-                    "ariaLabel": "Select conversation with Jacki McMahan",
-                    "threadId": "2-aaa",
-                },
+            side_effect=[
+                [{"index": 0, "ariaLabel": "Select conversation with Jacki McMahan"}],
+                "2-aaa",
             ]
         )
 
@@ -206,8 +204,9 @@ class TestExtractConversationThreadRefs:
         for a display name that stripped to nothing."""
         reader = _reader(mock_page)
         mock_page.evaluate = AsyncMock(
-            return_value=[
-                {"ariaLabel": "Select conversation with ", "threadId": "2-aaa"},
+            side_effect=[
+                [{"index": 0, "ariaLabel": "Select conversation with "}],
+                "2-aaa",
             ]
         )
 
@@ -971,7 +970,7 @@ class TestSearchConversations:
         ):
             result = await reader.search_conversations("Jacki")
 
-        mock_refs.assert_awaited_once_with(limit=20, context="search_results")
+        mock_refs.assert_awaited_once_with(limit=8, context="search_results")
         assert result["references"]["search_results"] == [
             first,
             duplicate,
