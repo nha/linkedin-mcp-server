@@ -36,8 +36,8 @@ from linkedin_mcp_server.core.proxy_errors import raise_if_proxy_error
 logger = logging.getLogger(__name__)
 
 #: The longest the gap may hold one load before it is a refusal instead: the
-#: write gap, so a send's waits stay well inside the tool's 180 s deadline and
-#: never push its submit past it (/code-review of #8).
+#: write gap, so a send's waits stay well inside the tool's deadline and never
+#: push its submit past it (/code-review of #8).
 MAX_WAIT_SECONDS = 60
 
 #: The tool call this load belongs to, set by the tool middleware.

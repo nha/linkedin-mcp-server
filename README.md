@@ -69,7 +69,7 @@ An MCP server that connects AI assistants like Claude to LinkedIn through your o
 ## Pacing and the security-check hold
 
 - **Every action waits its turn** (`linkedin_mcp_server/core/pacer.py`): one at a time across processes, at least 20 s between page loads, 60 s between writes, 5 s before a click, 4 s before a scroll, plus a random delay. Page loads, and clicks that load a page, also ask the gate (`core/gate.py`).
-- **A security check holds the account.** A checkpoint, challenge, captcha, authwall or restriction page writes `linkedin-hold` beside the profile. Every action refuses until you resolve the check in your own browser and delete that file. A `--login` that goes through a check (two-factor included) leaves a hold too.
+- **A security check holds the account.** A checkpoint, challenge, captcha, authwall or restriction page writes `linkedin-hold` beside the profile. Every action refuses until you resolve the check in your own browser and delete that file. A `--login` that goes through a check (two-factor included) completes and saves the session, then leaves a hold too, and the gate is told, which refuses every load for a day.
 - **HTTP 429 or 999 cools down for a day** (`linkedin-cooldown.json`, same folder).
 - **No headless surprise.** Where the server hides its page in a window (macOS) and gets none, it does not start.
 
